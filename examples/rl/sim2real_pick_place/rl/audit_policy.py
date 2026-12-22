@@ -1,0 +1,348 @@
+#!/usr/bin/env python3
+"""Offline kinematics, G2-hygiene, and MuJoCo collision safety audit for RL checkpoints.
+
+Strictly offline (zero real-robot connection, zero ``examples.*`` imports).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import sys
+import time
+from copy import deepcopy
+from pathlib import Path
+from typing import Any
+
+import cv2
+import numpy as np
+import torch
+import yaml
+from rsl_rl.runners import OnPolicyRunner
+
+REPO_ROOT = Path(__file__).resolve().parents[4]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from ufactory.grippers.g2 import gripper_g2_gap_m_to_sim_drive
+from ufactory.training.rsl_rl import RslRlVecEnvWrapper, rsl_rl_inference_policy
+
+from examples.rl.sim2real_pick_place.box_geometry import (
+    DEFAULT_EXPECTED_SN,
+    BoxTaskSpec,
+    build_collision_backend,
+    compose_calibrated_urdf,
+)
+from examples.rl.sim2real_pick_place.rl.env import DEFAULT_RECIPE_PATH, Sim2RealBoxPickPlaceEnv
+
+
+def _parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--checkpoint", type=Path, required=True)
+    parser.add_argument("--recipe", type=Path, default=None)
+    parser.add_argument("--episodes", type=int, default=32)
+    parser.add_argument("--num-envs", type=int, default=32)
+    parser.add_argument("--mujoco-episodes", type=int, default=16)
+    parser.add_argument("--seed", type=int, default=303)
+    parser.add_argument("--dr", dest="dr", action="store_true", default=True)
+    parser.add_argument("--no-dr", dest="dr", action="store_false")
+    parser.add_argument("--device", choices=("gpu", "cpu"), default="gpu")
+    parser.add_argument("--out-json", type=Path, default=None)
+    parser.add_argument("--video-keyframes-from", type=Path, default=None)
+    return parser.parse_args()
+
+
+def _export_video_keyframes(video_path: Path, out_png: Path) -> dict[str, Any]:
+    cap = cv2.VideoCapture(str(video_path))
+    if not cap.isOpened():
+        raise RuntimeError(f"failed to open video: {video_path}")
+    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    if total_frames < 1:
+        cap.release()
+        raise RuntimeError(f"video has no frames: {video_path}")
+    indices = sorted(set(np.linspace(0, total_frames - 1, 6, dtype=int).tolist()))
+    tiles: list[np.ndarray] = []
+    for idx in indices:
+        cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
+        ok, frame = cap.read()
+        if not ok or frame is None:
+            continue
+        tile = cv2.resize(frame, (640, 360), interpolation=cv2.INTER_AREA)
+        cv2.putText(tile, f"frame {idx}/{total_frames - 1}", (14, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 255), 2)
+        tiles.append(tile)
+    cap.release()
+    while len(tiles) < 6:
+        tiles.append(np.zeros((360, 640, 3), dtype=np.uint8))
+    row0 = np.concatenate(tiles[:3], axis=1)
+    row1 = np.concatenate(tiles[3:6], axis=1)
+    sheet = np.concatenate([row0, row1], axis=0)
+    out_png.parent.mkdir(parents=True, exist_ok=True)
+    cv2.imwrite(str(out_png), sheet)
+    return {"video_path": str(video_path.resolve()), "sheet_path": str(out_png.resolve()), "frame_indices": indices}
+
+
+def _count_g2_reversals(gap_cmd_mm: np.ndarray, *, min_excursion_mm: float = 2.0) -> int:
+    reversals = 0
+    direction = 0  # +1 opening, -1 closing
+    accum = 0.0
+    for delta in np.diff(gap_cmd_mm):
+        d = float(delta)
+        if abs(d) < 1e-6:
+            continue
+        cur_dir = 1 if d > 0 else -1
+        if direction == 0:
+            accum += d
+            if abs(accum) >= min_excursion_mm:
+                direction = 1 if accum > 0 else -1
+                accum = 0.0
+        elif cur_dir != direction:
+            accum += d
+            if abs(accum) >= min_excursion_mm:
+                reversals += 1
+                direction = cur_dir
+                accum = 0.0
+        else:
+            accum = 0.0
+    return reversals
+
+
+def _count_throttled_g2_cmds(gap_cmd_mm: np.ndarray, ctrl_dt: float, *, deadband_mm: float = 2.0) -> int:
+    if gap_cmd_mm.size == 0:
+        return 0
+    last_mm = float(round(gap_cmd_mm[0]))
+    last_t = 0.0
+    count = 0
+    for i in range(1, gap_cmd_mm.size):
+        now = i * ctrl_dt
+        tgt_mm = float(round(gap_cmd_mm[i]))
+        if abs(tgt_mm - last_mm) >= deadband_mm and (now - last_t) >= 0.10 - 1e-9:
+            count += 1
+            last_mm = tgt_mm
+            last_t = now
+    return count
+
+
+def _audit_mujoco_trajectories(
+    trajs: list[dict[str, np.ndarray]],
+    *,
+    z_desk_m: float,
+    z_flange_floor_m: float,
+    box_xy_margin_m: float,
+) -> dict[str, Any]:
+    spec = BoxTaskSpec.from_packaging_yaml()
+    urdf_path = compose_calibrated_urdf(DEFAULT_EXPECTED_SN)
+    backend = build_collision_backend(
+        urdf_path,
+        z_desk_m=z_desk_m,
+        box_spec=spec,
+        include_box=True,
+        box_xy_margin_m=box_xy_margin_m,
+        gripper_drive_rad=gripper_g2_gap_m_to_sim_drive(spec.cube_size_m),
+    )
+    carry_min_mm = math.inf
+    carry_pair = ""
+    near_min_mm = math.inf
+    near_pair = ""
+    collision_eps = 0
+    carry_collision_eps = 0
+    threshold_z = z_flange_floor_m + 0.015
+
+    for tr in trajs:
+        qs = tr["q_arm"]
+        ees = tr["ee_pos"]
+        ep_hit = False
+        ep_carry_hit = False
+        for i in range(qs.shape[0]):
+            res = backend.check(np.asarray(qs[i], dtype=np.float64), stage="audit")
+            d_mm = float(res.min_distance_m) * 1000.0
+            pair = f"{res.link_a}<->{res.link_b}"
+            if float(ees[i, 2]) > threshold_z:
+                if d_mm < carry_min_mm:
+                    carry_min_mm = d_mm
+                    carry_pair = pair
+                if d_mm <= 0.0:
+                    ep_carry_hit = True
+            else:
+                if d_mm < near_min_mm:
+                    near_min_mm = d_mm
+                    near_pair = pair
+            if d_mm <= 0.0:
+                ep_hit = True
+        if ep_hit:
+            collision_eps += 1
+        if ep_carry_hit:
+            carry_collision_eps += 1
+
+    return {
+        "box_xy_margin_m": box_xy_margin_m,
+        "audited_episodes": len(trajs),
+        "carry_min_dist_mm": round(carry_min_mm, 2) if math.isfinite(carry_min_mm) else None,
+        "carry_closest_pair": carry_pair,
+        "near_desk_min_dist_mm": round(near_min_mm, 2) if math.isfinite(near_min_mm) else None,
+        "near_desk_closest_pair": near_pair,
+        "collision_episodes": collision_eps,
+        "carry_collision_episodes": carry_collision_eps,
+    }
+
+
+def main() -> None:
+    args = _parse_args()
+    ckpt_path = args.checkpoint.resolve()
+    if not ckpt_path.is_file():
+        raise FileNotFoundError(f"checkpoint not found: {ckpt_path}")
+
+    resolved_cfg = ckpt_path.parent / "resolved_config.yaml"
+    if args.recipe is not None:
+        cfg = yaml.safe_load(args.recipe.read_text(encoding="utf-8"))
+    elif resolved_cfg.is_file():
+        cfg = yaml.safe_load(resolved_cfg.read_text(encoding="utf-8"))
+    else:
+        cfg = yaml.safe_load(DEFAULT_RECIPE_PATH.read_text(encoding="utf-8"))
+
+    env_cfg = dict(cfg["environment"])
+    reward_cfg = dict(cfg["reward"])
+    train_cfg = deepcopy(cfg["train"])
+    num_envs = max(1, min(int(args.num_envs), int(args.episodes)))
+
+    t0 = time.monotonic()
+    env = Sim2RealBoxPickPlaceEnv(
+        num_envs=num_envs,
+        env_cfg=env_cfg,
+        reward_cfg=reward_cfg,
+        dr_enabled=bool(args.dr),
+        device=args.device,
+        seed=int(args.seed),
+    )
+    vec_env = RslRlVecEnvWrapper(env)
+    runner = OnPolicyRunner(vec_env, train_cfg, log_dir=None, device=str(env.device))
+    runner.load(str(ckpt_path), map_location=str(env.device))
+    actor = runner.get_inference_policy(device=str(env.device))
+    policy = rsl_rl_inference_policy(actor, obs_key="policy")
+
+    obs, _ = env.reset()
+    buffers: list[dict[str, list[np.ndarray]]] = [
+        {"q_arm": [], "qd_arm": [], "ee_pos": [], "g2_gap_m": [], "g2_cmd_m": [], "caught": [], "act": []}
+        for _ in range(num_envs)
+    ]
+    completed_trajs: list[dict[str, np.ndarray]] = []
+    term_records: list[dict[str, float]] = []
+
+    with torch.inference_mode():
+        while len(term_records) < int(args.episodes):
+            actions = policy(obs["policy"])
+            q_now = env.robot.get_dofs_position(env.arm_dof_idx).detach().cpu().numpy()
+            qd_now = env.robot.get_dofs_velocity(env.arm_dof_idx).detach().cpu().numpy()
+            ee_now = env.ee_link.get_pos().detach().cpu().numpy()
+            gap_now = env.measured_gap_m().detach().cpu().numpy()
+            caught_now = env.g2_caught_bit.detach().cpu().numpy()
+            act_np = actions.detach().cpu().numpy()
+
+            obs, _, terminated, truncated, extras = env.step(actions)
+            g2_cmd_now = env.gap_cmd.detach().cpu().numpy()
+            done_mask = (terminated | truncated).detach().cpu().numpy()
+
+            for i in range(num_envs):
+                buf = buffers[i]
+                buf["q_arm"].append(q_now[i].copy())
+                buf["qd_arm"].append(qd_now[i].copy())
+                buf["ee_pos"].append(ee_now[i].copy())
+                buf["g2_gap_m"].append(np.array([gap_now[i]], dtype=np.float32))
+                buf["g2_cmd_m"].append(np.array([g2_cmd_now[i]], dtype=np.float32))
+                buf["caught"].append(np.array([caught_now[i]], dtype=np.float32))
+                buf["act"].append(act_np[i].copy())
+
+            if "terminal" in extras:
+                done_indices = np.flatnonzero(done_mask)
+                term = extras["terminal"]
+                for j, env_i in enumerate(done_indices):
+                    if len(term_records) >= int(args.episodes):
+                        break
+                    term_records.append({k: float(v[j].item()) for k, v in term.items()})
+                    buf = buffers[int(env_i)]
+                    completed_trajs.append({k: np.stack(v, axis=0) for k, v in buf.items()})
+                    for v in buf.values():
+                        v.clear()
+
+    ctrl_dt = float(env.ctrl_dt)
+    all_qd = np.concatenate([np.abs(tr["qd_arm"]) for tr in completed_trajs], axis=0)
+    all_qdd = np.concatenate(
+        [np.abs(np.diff(tr["qd_arm"], axis=0)) / ctrl_dt for tr in completed_trajs if tr["qd_arm"].shape[0] > 1],
+        axis=0,
+    )
+    all_ee_v = np.concatenate(
+        [
+            np.linalg.norm(np.diff(tr["ee_pos"], axis=0), axis=-1) / ctrl_dt
+            for tr in completed_trajs
+            if tr["ee_pos"].shape[0] > 1
+        ],
+        axis=0,
+    )
+    all_q_deg = np.degrees(np.concatenate([tr["q_arm"] for tr in completed_trajs], axis=0))
+    g2_revs = [_count_g2_reversals(tr["g2_cmd_m"].reshape(-1) * 1000.0) for tr in completed_trajs]
+    g2_cmds = [_count_throttled_g2_cmds(tr["g2_cmd_m"].reshape(-1) * 1000.0, ctrl_dt) for tr in completed_trajs]
+
+    mj_subset = completed_trajs[: min(int(args.mujoco_episodes), len(completed_trajs))]
+    mj_nominal = _audit_mujoco_trajectories(
+        mj_subset,
+        z_desk_m=float(env.z_desk_nominal),
+        z_flange_floor_m=float(env.z_flange_floor_m),
+        box_xy_margin_m=0.0,
+    )
+    mj_inflated = _audit_mujoco_trajectories(
+        mj_subset,
+        z_desk_m=float(env.z_desk_nominal),
+        z_flange_floor_m=float(env.z_flange_floor_m),
+        box_xy_margin_m=0.025,
+    )
+
+    def _mean(key: str) -> float:
+        return round(float(np.mean([r[key] for r in term_records])), 4)
+
+    summary: dict[str, Any] = {
+        "checkpoint": str(ckpt_path),
+        "episodes": len(term_records),
+        "dr_enabled": bool(args.dr),
+        "elapsed_s": round(time.monotonic() - t0, 2),
+        "task": {
+            "success_rate": _mean("success"),
+            "grasp_rate": _mean("ever_grasped"),
+            "lift_rim_rate": _mean("ever_lifted_rim"),
+            "over_box_rate": _mean("ever_over_box"),
+            "drop_rate": _mean("dropped"),
+            "timeout_rate": _mean("timeout"),
+            "box_contact_any_rate": round(float(np.mean([r["box_contact_steps"] > 0 for r in term_records])), 4),
+            "table_contact_any_rate": round(float(np.mean([r["table_contact_steps"] > 0 for r in term_records])), 4),
+            "mean_ik_rejects": _mean("ik_rejects"),
+            "mean_ep_len": _mean("ep_len"),
+            "mean_cycle_s": round(float(np.mean([r["ep_len"] for r in term_records])) * ctrl_dt, 3),
+        },
+        "kinematics": {
+            "max_abs_qd_rad_s": round(float(all_qd.max()), 3),
+            "p95_abs_qd_rad_s": round(float(np.percentile(all_qd, 95)), 3),
+            "max_abs_qdd_rad_s2": round(float(all_qdd.max()), 2),
+            "max_ee_speed_mm_s": round(float(all_ee_v.max() * 1000.0), 1),
+            "max_abs_j4_deg": round(float(np.abs(all_q_deg[:, 3]).max()), 2),
+            "max_abs_j6_deg": round(float(np.abs(all_q_deg[:, 5]).max()), 2),
+        },
+        "g2_hygiene": {
+            "mean_g2_reversals_per_ep": round(float(np.mean(g2_revs)), 2),
+            "max_g2_reversals": int(np.max(g2_revs)),
+            "mean_g2_cmds_per_ep": round(float(np.mean(g2_cmds)), 2),
+        },
+        "mujoco_nominal": mj_nominal,
+        "mujoco_inflated": mj_inflated,
+    }
+
+    if args.video_keyframes_from is not None:
+        sheet_out = args.video_keyframes_from.with_name(f"{args.video_keyframes_from.stem}_keyframes.png")
+        summary["keyframes"] = _export_video_keyframes(args.video_keyframes_from, sheet_out)
+
+    if args.out_json is not None:
+        args.out_json.parent.mkdir(parents=True, exist_ok=True)
+        args.out_json.write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    print("[AUDIT_DONE]", json.dumps(summary, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()

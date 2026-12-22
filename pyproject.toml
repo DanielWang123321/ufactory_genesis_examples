@@ -1,0 +1,141 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ufactory-genesis-examples"
+version = "0.0.1.dev0"
+description = "Task-level RL, Sim2Real, and manipulation examples built on ufactory-genesis"
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [
+    {name = "Daniel Wang", email = "daniel.wang@ufactory.cc"},
+]
+maintainers = [
+    {name = "Daniel Wang", email = "daniel.wang@ufactory.cc"},
+]
+keywords = ["ufactory", "xarm", "genesis", "reinforcement-learning", "sim2real", "robotics", "robot-learning"]
+dependencies = [
+    # Pre-install torch>=2.8 matching your platform before installing ufactory-genesis-examples
+    # (Python 3.14 requires >=2.9; Apple Metal requires >=2.12).
+    "ufactory-genesis>=0.4.1.dev0",
+    "numpy>=1.26",
+    "pyyaml>=6.0",
+    "scipy",
+    "trimesh>=4.8.2",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+
+[project.urls]
+Homepage = "https://github.com/DanielWang123321/ufactory_genesis_examples"
+Repository = "https://github.com/DanielWang123321/ufactory_genesis_examples"
+Documentation = "https://github.com/DanielWang123321/ufactory_genesis_examples/blob/main/examples/README.md"
+Changelog = "https://github.com/DanielWang123321/ufactory_genesis_examples/blob/main/CHANGELOG.md"
+Issues = "https://github.com/DanielWang123321/ufactory_genesis_examples/issues"
+
+[project.optional-dependencies]
+rl = [
+    "rsl-rl-lib>=5.5.0,<6",
+    "tensordict>=0.7.0",
+    "stable-baselines3>=2.4,<3",
+    "gymnasium>=1.0,<2",
+    "tensorboard",
+    "opencv-python",
+    "imageio[ffmpeg]",
+]
+real = [
+    "xarm-python-sdk",
+    "pyrealsense2",
+    "matplotlib>=3.8",
+]
+dev = [
+    "pytest>=8.0",
+    "pytest-xdist>=3.6",
+    "ruff==0.17.1",
+    "mypy>=1.16",
+    "types-PyYAML",
+]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "B", "I"]
+ignore = ["E402", "E741"]
+
+[tool.ruff.lint.per-file-ignores]
+"**/__init__.py" = ["F401"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["examples"]
+
+[tool.mypy]
+python_version = "3.12"
+warn_unused_configs = true
+disallow_untyped_defs = true
+no_implicit_optional = true
+check_untyped_defs = true
+
+[[tool.mypy.overrides]]
+module = [
+    "cv2",
+    "cv2.*",
+    "genesis",
+    "genesis.*",
+    "gymnasium",
+    "gymnasium.*",
+    "imageio",
+    "imageio.*",
+    "matplotlib",
+    "matplotlib.*",
+    "mujoco",
+    "mujoco.*",
+    "PIL",
+    "PIL.*",
+    "pyglet",
+    "pyglet.*",
+    "pyrealsense2",
+    "pyrealsense2.*",
+    "rsl_rl",
+    "rsl_rl.*",
+    "scipy",
+    "scipy.*",
+    "stable_baselines3",
+    "stable_baselines3.*",
+    "tensordict",
+    "tensordict.*",
+    "torch",
+    "torch.*",
+    "trimesh",
+    "trimesh.*",
+    "xarm.*",
+]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+norecursedirs = ["dev"]
+markers = [
+    "hardware: tests requiring xArm SDK or real robot network",
+    "gpu: in-process Genesis GPU simulation",
+    "integration: end-to-end subprocess smoke tests (examples)",
+    "display: subprocess tests requiring DISPLAY for visual dry-run",
+    "slow: full multi-robot/multi-cycle matrices",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["examples*"]

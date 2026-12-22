@@ -1,0 +1,53 @@
+# ufactory_genesis_examples
+
+![Python](https://img.shields.io/badge/python-3.12%20%7C%203.13%20%7C%203.14-blue) ![License](https://img.shields.io/badge/license-MIT-green) ![Version](https://img.shields.io/badge/version-0.0.1.dev0-orange) ![CI](https://github.com/DanielWang123321/ufactory_genesis_examples/actions/workflows/ci.yml/badge.svg)
+
+基于 [`ufactory-genesis`](https://github.com/xArm-Developer/ufactory_genesis) 的任务级强化学习（RL）、Sim2Real 与操作示例仓库。
+
+[English](README.md) | [安装](#安装) | [RL 示例](#强化学习示例) | [Sim2Real](examples/rl/sim2real_pick_place/README.md)
+
+## 安装
+
+先按平台预装 `torch>=2.8`（Python 3.14 需 `>=2.9`；Apple Metal 需 `>=2.12`），再以 editable 模式安装本仓库及依赖：
+
+```bash
+# 1. Pre-install PyTorch >= 2.8 matching your platform
+pip install "torch>=2.8"
+
+# 2. Install editable package with RL extras (uses rsl-rl-lib>=5.5.0,<6)
+pip install -e ".[rl]"
+
+# Optional: real-robot control and RealSense D435 capture
+pip install -e ".[rl,real]"
+
+# Optional: developer lint and test tools
+pip install -e ".[rl,dev]"
+```
+
+- **为何使用 `rsl-rl-lib>=5.5.0,<6`**：`5.5.0+` 移除了 `torchvision` 硬依赖（减少对预装 `torch` 的版本冲突），上界 `<6` 用于隔离未验证的 `6.x` 破坏性变更。
+- **不在 Git 中提交大体积产物**：检查点（`.pt`、`.zip`）、视频（`.mp4`）、采集包（`.npz`）与日志默认写入被忽略的 `outputs/`。
+
+## 强化学习示例
+
+完整学习顺序见[示例总览](examples/README_zh.md)与 [RL 索引](examples/rl/README_zh.md)。
+
+1. **[Reach：目标到达](examples/rl/reach/README_zh.md)**：裸臂末端到达（`xarm5`、`xarm6`、`xarm7`、`uf850`、`lite6`），成功距离 `< 5 mm`（支持 RSL-RL PPO 与 SB3 PPO/SAC）。
+2. **[Pick & Place：桌面抓放](examples/rl/pick_place/README_zh.md)**：xArm6 + Gripper G2 桌面抓放方块（`g2_calibrated_v1`，v5 契约）。
+3. **[Sim2Real Pick & Place：抓方块装箱](examples/rl/sim2real_pick_place/README.md)**：xArm6 + Gripper G2 + RealSense D435 无力觉 Asymmetric PPO（`obs["policy"]` 33D / `obs["critic"]` 52D），含 Stage A 确定性基线与分级真机执行器。
+
+## 快速校验
+
+```bash
+ruff check .
+pytest tests/ -m "not gpu and not slow and not integration and not display and not hardware" -q
+```
+
+## 文档
+
+- [Sim2Real 真机部署与安全预检手册](docs/sim2real_guide.md)
+- [Sim2Real 基准汇总](docs/benchmarks/sim2real_pick_place.md)
+- [贡献指南](CONTRIBUTING.md) · [路线图](ROADMAP.md) · [安全策略](SECURITY.md) · [变更记录](CHANGELOG.md)
+
+## 许可
+
+MIT License — 见 [LICENSE](LICENSE)。

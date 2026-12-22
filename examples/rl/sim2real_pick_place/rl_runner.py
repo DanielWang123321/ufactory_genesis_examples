@@ -1,0 +1,1110 @@
+#!/usr/bin/env python3
+"""Real-robot Actor-only deployment runner for Force-Free Asymmetric PPO Sim2Real.
+
+Safety invariants:
+- Strictly zero ``examples.*`` imports and zero Genesis runtime imports.
+- Strictly Actor-only (33-dim ``obs["policy"]``; zero force/tactile/live-truth inputs).
+- Never attempts automatic controller fault recovery.
+- Default mode is ``--mode dry-run`` (strictly read-only: no enables, no motion).
+- ``--mode air-test`` (+80 mm Z offset) and ``--mode live`` require ``--confirm-motion``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import time
+from copy import deepcopy
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import torch
+import yaml
+from numpy.typing import NDArray
+from rsl_rl.models import MLPModel
+from tensordict import TensorDict
+from ufactory.cameras import compute_link_to_frame_transform, load_camera_calibration
+from ufactory.grippers.g2 import gripper_g2_gap_m_to_sim_drive, is_g2_object_caught
+from ufactory.hardware.cameras import RealSenseCamera
+from ufactory.hardware.xarm import (
+    MODE_POSITION,
+    MODE_SERVO,
+    REPORT_READY_STATES,
+    prepare_arm_for_motion,
+)
+from ufactory.safety.adapters.mujoco import MujocoCollisionBackend
+
+from examples.rl.sim2real_pick_place.box_geometry import (
+    DEFAULT_BOX_XY_MARGIN_M,
+    DEFAULT_CAMERA_SN,
+    DEFAULT_DESK_Z_M,
+    DEFAULT_EXPECTED_SN,
+    DEFAULT_IP,
+    DEFAULT_MOVEJ_SPEED_RAD_S,
+    G2_DEFAULT_SPEED_MM_S,
+    G2_STATUS_CAUGHT,
+    MAX_ABS_J4_DEG,
+    MIN_COLLISION_CLEARANCE_M,
+    SCAN_FLANGE_POS_M,
+    SPAWN_X_RANGE_M,
+    SPAWN_Y_RANGE_M,
+    BoxTaskSpec,
+    _urdf_drive_joint_z_from_link6,
+    build_collision_backend,
+    check_segment_clearance,
+    choose_symmetric_yaw_deg,
+    compose_calibrated_urdf,
+    flange_target_matrix,
+    g2_pad_heights_below_link6_m,
+    solve_ik_dls,
+)
+from examples.rl.sim2real_pick_place.deterministic_pick_place import (
+    _check_arm_and_g2_readonly,
+    _countdown_wait,
+    _read_g2_status,
+    _save_frame,
+    _wait_for_live_cube,
+)
+from examples.rl.sim2real_pick_place.perception import CubeDetection, CubePerceptionConfig, TabletopCubePerceptor
+
+FloatArray = NDArray[np.float64]
+
+NUM_POLICY_OBS = 33
+NUM_ACTIONS = 4
+G2_OPEN_GAP_M = 0.084
+G2_CLOSE_FLOOR_GAP_M = 0.015
+G2_MAX_CAUGHT_GAP_MM = 40.0
+AIR_TEST_Z_OFFSET_M = 0.080
+DEFAULT_CHECKPOINT = Path(__file__).resolve().parents[3] / "outputs/rl/model_1200.pt"
+
+
+def is_g2_caught_valid(
+    g2_status: int,
+    g2_mm: float,
+    *,
+    max_caught_gap_mm: float = G2_MAX_CAUGHT_GAP_MM,
+) -> bool:
+    """Return True only when G2 reports caught status at a plausible object gap."""
+    return is_g2_object_caught(g2_status, g2_mm, max_gap_mm=max_caught_gap_mm)
+
+
+def is_spawn_zone_cleared(
+    pre_xy_m: tuple[float, float],
+    post_det: CubeDetection,
+    *,
+    ever_over_box: bool,
+    same_spot_tol_m: float = 0.035,
+) -> tuple[bool, str]:
+    """Distinguish residual cube at original spot from a new cube placed early elsewhere."""
+    if not post_det.valid or post_det.cube_center_base_m is None:
+        return True, "empty"
+    post_xy = (float(post_det.cube_center_base_m[0]), float(post_det.cube_center_base_m[1]))
+    dist_m = math.hypot(post_xy[0] - float(pre_xy_m[0]), post_xy[1] - float(pre_xy_m[1]))
+    if dist_m <= float(same_spot_tol_m):
+        return False, "cube_still_at_origin"
+    if ever_over_box:
+        return True, "origin_cleared_new_cube_elsewhere"
+    return False, "cube_remained_on_desk"
+
+
+def _wrap180_deg(angle_deg: float) -> float:
+    return (float(angle_deg) + 180.0) % 360.0 - 180.0
+
+
+def cable_safe_scheduled_yaw_deg(
+    target_xy_m: tuple[float, float] | FloatArray,
+    aligned_yaw_deg: float,
+    box_yaw_deg: float,
+    *,
+    spawn_y_max_m: float = 0.095,
+    box_cy_m: float = 0.300,
+    max_abs_j6_deg: float = 45.0,
+) -> float:
+    """Exact scalar parity with ``Sim2RealBoxPickPlaceEnv._scheduled_yaw_deg``."""
+    tx, ty = float(target_xy_m[0]), float(target_xy_m[1])
+    j1_deg = math.degrees(math.atan2(ty, tx))
+    t = max(0.0, min(1.0, (ty - float(spawn_y_max_m)) / max(1e-6, float(box_cy_m) - float(spawn_y_max_m))))
+    yaw_raw = float(aligned_yaw_deg) + t * _wrap180_deg(float(box_yaw_deg) - float(aligned_yaw_deg))
+    j6_clamped = max(-float(max_abs_j6_deg), min(float(max_abs_j6_deg), _wrap180_deg(j1_deg - yaw_raw)))
+    return j1_deg - j6_clamped
+
+
+def load_actor_only(
+    checkpoint_path: str | Path,
+    *,
+    device: str = "cpu",
+) -> tuple[MLPModel, dict[str, Any]]:
+    """Load ONLY the Actor network and its obs normalizer (never instantiates Critic)."""
+    ckpt_path = Path(checkpoint_path).resolve()
+    if not ckpt_path.is_file():
+        raise FileNotFoundError(f"checkpoint not found: {ckpt_path}")
+    cfg_path = ckpt_path.parent / "resolved_config.yaml"
+    if not cfg_path.is_file():
+        raise FileNotFoundError(f"missing resolved_config.yaml beside checkpoint: {cfg_path}")
+    cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    actor_cfg = deepcopy(cfg["train"]["actor"])
+    cls_name = actor_cfg.pop("class_name")
+    if cls_name != "MLPModel":
+        raise ValueError(f"unsupported actor class_name: {cls_name!r}")
+    num_actions = int(cfg["environment"].get("num_actions", NUM_ACTIONS))
+    num_obs = int(cfg["environment"].get("num_obs", NUM_POLICY_OBS))
+    if num_obs != NUM_POLICY_OBS or num_actions != NUM_ACTIONS:
+        raise ValueError(f"expected ({NUM_POLICY_OBS}, {NUM_ACTIONS}) policy I/O, got ({num_obs}, {num_actions})")
+
+    dummy_obs = TensorDict({"policy": torch.zeros(1, num_obs, dtype=torch.float32, device=device)}, batch_size=[1])
+    actor = MLPModel(
+        dummy_obs,
+        {"actor": ["policy"]},
+        "actor",
+        output_dim=num_actions,
+        **actor_cfg,
+    ).to(device)
+    payload = torch.load(str(ckpt_path), map_location=device, weights_only=False)
+    actor_sd = payload.get("actor_state_dict")
+    if actor_sd is None:
+        raise KeyError(f"checkpoint missing 'actor_state_dict': {ckpt_path}")
+    actor.load_state_dict(actor_sd, strict=True)
+    actor.eval()
+    return actor, cfg
+
+
+@torch.inference_mode()
+def infer_action_deterministic(
+    actor: MLPModel, obs_33: NDArray[np.floating[Any]], *, device: str = "cpu"
+) -> FloatArray:
+    arr = np.asarray(obs_33, dtype=np.float32).reshape(1, NUM_POLICY_OBS)
+    if not np.all(np.isfinite(arr)):
+        raise ValueError("non-finite policy observation passed to Actor")
+    td = TensorDict({"policy": torch.from_numpy(arr).to(device=device)}, batch_size=[1])
+    out = actor(td, stochastic_output=False)
+    act = out.detach().cpu().numpy().reshape(NUM_ACTIONS).astype(np.float64)
+    if not np.all(np.isfinite(act)):
+        raise ValueError("Actor returned non-finite action")
+    return act
+
+
+def build_policy_obs(
+    *,
+    q_arm_rad: NDArray[np.floating[Any]],
+    qd_arm_rad_s: NDArray[np.floating[Any]],
+    ee_pos_m: NDArray[np.floating[Any]],
+    ee_vel_m_s: NDArray[np.floating[Any]],
+    g2_gap_mm: float,
+    g2_status: int,
+    cube_xy_obs_m: tuple[float, float] | NDArray[np.floating[Any]],
+    cube_top_z_obs_m: float,
+    box_release_pos_m: tuple[float, float, float] | NDArray[np.floating[Any]],
+    prev_action: NDArray[np.floating[Any]],
+    pad_center_below_link6_m: float,
+    cube_size_m: float = 0.030,
+) -> NDArray[np.float32]:
+    """Assemble deployable 33-dim ``obs["policy"]`` with exact simulation parity (zero force inputs)."""
+    q = np.asarray(q_arm_rad, dtype=np.float64).reshape(6)
+    qd = np.asarray(qd_arm_rad_s, dtype=np.float64).reshape(6)
+    ee_p = np.asarray(ee_pos_m, dtype=np.float64).reshape(3)
+    ee_v = np.asarray(ee_vel_m_s, dtype=np.float64).reshape(3)
+    gap_1mm_m = max(0.0, min(G2_OPEN_GAP_M, round(float(g2_gap_mm)) / 1000.0))
+    caught_bit = 1.0 if (int(g2_status) & 0x03) == G2_STATUS_CAUGHT else 0.0
+    cxy = np.asarray(cube_xy_obs_m, dtype=np.float64).reshape(2)
+    c_top = float(cube_top_z_obs_m)
+    tip_pos = ee_p.copy()
+    tip_pos[2] = ee_p[2] - float(pad_center_below_link6_m)
+    cube_center = np.array([cxy[0], cxy[1], c_top - float(cube_size_m) * 0.5], dtype=np.float64)
+    rel_cube = cube_center - tip_pos
+    rel_box = np.asarray(box_release_pos_m, dtype=np.float64).reshape(3) - tip_pos
+    prev_a = np.asarray(prev_action, dtype=np.float64).reshape(4)
+    obs = np.concatenate(
+        [
+            q,
+            qd,
+            ee_p,
+            ee_v,
+            np.array([gap_1mm_m, caught_bit], dtype=np.float64),
+            cxy,
+            np.array([c_top], dtype=np.float64),
+            rel_cube,
+            rel_box,
+            prev_a,
+        ],
+        axis=0,
+    ).astype(np.float32)
+    if obs.shape != (NUM_POLICY_OBS,) or not np.all(np.isfinite(obs)):
+        raise ValueError(f"invalid policy obs shape={obs.shape} or non-finite values")
+    return obs
+
+
+class G2CommandThrottler:
+    """Rate-limit and deadband Gripper G2 RS485 commands during 25 Hz RL control."""
+
+    def __init__(
+        self,
+        *,
+        initial_gap_m: float = G2_OPEN_GAP_M,
+        action_scale_gap_m: float = 0.008,
+        min_gap_m: float = G2_CLOSE_FLOOR_GAP_M,
+        max_gap_m: float = G2_OPEN_GAP_M,
+        deadband_mm: float = 2.0,
+        min_interval_s: float = 0.10,
+    ) -> None:
+        self.gap_cmd_m = float(max(min_gap_m, min(max_gap_m, initial_gap_m)))
+        self.action_scale_gap_m = float(action_scale_gap_m)
+        self.min_gap_m = float(min_gap_m)
+        self.max_gap_m = float(max_gap_m)
+        self.deadband_mm = float(deadband_mm)
+        self.min_interval_s = float(min_interval_s)
+        self.last_sent_mm = int(round(self.gap_cmd_m * 1000.0))
+        self.last_send_t = -math.inf
+
+    def reset(self, *, initial_gap_m: float = G2_OPEN_GAP_M, now_s: float = 0.0) -> None:
+        self.gap_cmd_m = float(max(self.min_gap_m, min(self.max_gap_m, initial_gap_m)))
+        self.last_sent_mm = int(round(self.gap_cmd_m * 1000.0))
+        self.last_send_t = float(now_s)
+
+    def step(
+        self,
+        action_gap: float,
+        now_s: float,
+        *,
+        min_gap_override_m: float | None = None,
+        suppress_close_below_mm: float | None = None,
+    ) -> int | None:
+        clipped = max(-1.0, min(1.0, float(action_gap)))
+        eff_min_gap = (
+            max(self.min_gap_m, float(min_gap_override_m)) if min_gap_override_m is not None else self.min_gap_m
+        )
+        self.gap_cmd_m = max(eff_min_gap, min(self.max_gap_m, self.gap_cmd_m + clipped * self.action_scale_gap_m))
+        target_mm = int(round(self.gap_cmd_m * 1000.0))
+        if suppress_close_below_mm is not None and target_mm < float(suppress_close_below_mm):
+            return None
+        if abs(target_mm - self.last_sent_mm) >= self.deadband_mm and (now_s - self.last_send_t) >= (
+            self.min_interval_s - 1e-9
+        ):
+            self.last_sent_mm = target_mm
+            self.last_send_t = float(now_s)
+            return target_mm
+        return None
+
+
+@dataclass(frozen=True)
+class GuardResult:
+    accepted: bool
+    q_next: FloatArray
+    target_pos_m: FloatArray
+    yaw_deg: float
+    min_dist_mm: float
+    closest_pair: str
+    reason: str
+
+
+class SafetyGuard:
+    """Fail-closed per-step Cartesian, joint, IK, and MuJoCo collision guard."""
+
+    def __init__(
+        self,
+        backend: MujocoCollisionBackend,
+        *,
+        ws_x_m: tuple[float, float],
+        ws_y_m: tuple[float, float],
+        z_flange_floor_m: float,
+        ws_z_max_m: float,
+        air_test_offset_m: float = 0.0,
+        action_scale_xyz_m: float = 0.012,
+        speed_scale: float = 1.0,
+        setpoint_leash_m: float = 0.030,
+        spawn_y_max_m: float = 0.095,
+        box_cy_m: float = 0.300,
+        max_abs_j4_deg: float = MAX_ABS_J4_DEG,
+        max_abs_j6_deg: float = 52.0,
+        max_step_jump_rad: float = 0.15,
+        max_ik_pos_err_m: float = 0.001,
+        max_ik_rot_err_deg: float = 0.5,
+        carry_min_clearance_m: float = MIN_COLLISION_CLEARANCE_M,
+        near_desk_min_clearance_m: float = 0.001,
+    ) -> None:
+        self.backend = backend
+        self.ws_x_m = (float(ws_x_m[0]), float(ws_x_m[1]))
+        self.ws_y_m = (float(ws_y_m[0]), float(ws_y_m[1]))
+        self.air_test_offset_m = float(air_test_offset_m)
+        self.z_flange_floor_m = float(z_flange_floor_m) + self.air_test_offset_m
+        self.ws_z_max_m = float(ws_z_max_m) + self.air_test_offset_m
+        self.action_scale_xyz_m = float(action_scale_xyz_m) * float(speed_scale)
+        self.setpoint_leash_m = float(setpoint_leash_m)
+        self.spawn_y_max_m = float(spawn_y_max_m)
+        self.box_cy_m = float(box_cy_m)
+        self.max_abs_j4_deg = float(max_abs_j4_deg)
+        self.max_abs_j6_deg = float(max_abs_j6_deg)
+        self.max_step_jump_rad = float(max_step_jump_rad)
+        self.max_ik_pos_err_m = float(max_ik_pos_err_m)
+        self.max_ik_rot_err_deg = float(max_ik_rot_err_deg)
+        self.carry_min_clearance_m = float(carry_min_clearance_m)
+        self.near_desk_min_clearance_m = float(near_desk_min_clearance_m)
+
+    def validate_step(
+        self,
+        *,
+        action_xyz: NDArray[np.floating[Any]],
+        ee_setpoint_m: NDArray[np.floating[Any]],
+        ee_pos_m: NDArray[np.floating[Any]],
+        q_current_rad: NDArray[np.floating[Any]],
+        aligned_yaw_deg: float,
+        box_yaw_deg: float,
+        block_descent: bool = False,
+    ) -> GuardResult:
+        q_cur = np.asarray(q_current_rad, dtype=np.float64).reshape(6)
+        sp = np.asarray(ee_setpoint_m, dtype=np.float64).reshape(3)
+        ee = np.asarray(ee_pos_m, dtype=np.float64).reshape(3)
+        a_xyz = np.clip(np.asarray(action_xyz, dtype=np.float64).reshape(3), -1.0, 1.0)
+        if not (np.all(np.isfinite(q_cur)) and np.all(np.isfinite(sp)) and np.all(np.isfinite(a_xyz))):
+            return GuardResult(False, q_cur, sp, float(aligned_yaw_deg), -math.inf, "", "non_finite_input")
+
+        target = sp + a_xyz * self.action_scale_xyz_m
+        target[0] = np.clip(target[0], self.ws_x_m[0], self.ws_x_m[1])
+        target[1] = np.clip(target[1], self.ws_y_m[0], self.ws_y_m[1])
+        target[2] = np.clip(target[2], self.z_flange_floor_m, self.ws_z_max_m)
+        if block_descent:
+            target[2] = max(float(target[2]), float(ee[2]))
+
+        delta = target - ee
+        d_norm = float(np.linalg.norm(delta))
+        if d_norm > self.setpoint_leash_m and d_norm > 1e-6:
+            target = ee + delta * (self.setpoint_leash_m / d_norm)
+
+        yaw_deg = cable_safe_scheduled_yaw_deg(
+            (float(target[0]), float(target[1])),
+            aligned_yaw_deg,
+            box_yaw_deg,
+            spawn_y_max_m=self.spawn_y_max_m,
+            box_cy_m=self.box_cy_m,
+            max_abs_j6_deg=45.0,
+        )
+        q_next, pe_m, re_deg = solve_ik_dls(
+            self.backend,
+            flange_target_matrix(target, yaw_deg),
+            q_cur,
+            max_abs_j4_deg=self.max_abs_j4_deg,
+            max_abs_j6_deg=self.max_abs_j6_deg,
+        )
+        if not np.all(np.isfinite(q_next)):
+            return GuardResult(False, q_cur, sp, yaw_deg, -math.inf, "", "ik_non_finite")
+        if pe_m > self.max_ik_pos_err_m or re_deg > self.max_ik_rot_err_deg:
+            return GuardResult(
+                False, q_cur, sp, yaw_deg, -math.inf, "", f"ik_residual_{pe_m * 1000:.2f}mm_{re_deg:.2f}deg"
+            )
+        if abs(math.degrees(float(q_next[3]))) > self.max_abs_j4_deg + 0.1:
+            return GuardResult(
+                False, q_cur, sp, yaw_deg, -math.inf, "", f"j4_limit_{math.degrees(float(q_next[3])):.1f}deg"
+            )
+        if abs(math.degrees(float(q_next[5]))) > self.max_abs_j6_deg + 0.1:
+            return GuardResult(
+                False, q_cur, sp, yaw_deg, -math.inf, "", f"j6_limit_{math.degrees(float(q_next[5])):.1f}deg"
+            )
+        max_jump = float(np.max(np.abs(q_next - q_cur)))
+        if max_jump > self.max_step_jump_rad:
+            return GuardResult(False, q_cur, sp, yaw_deg, -math.inf, "", f"joint_jump_{max_jump:.3f}rad")
+
+        col = self.backend.check(q_next, stage="rl_step")
+        if not math.isfinite(col.min_distance_m):
+            return GuardResult(False, q_cur, sp, yaw_deg, -math.inf, "", "collision_non_finite")
+        pair = f"{col.link_a}<->{col.link_b}"
+        d_mm = float(col.min_distance_m) * 1000.0
+        min_req_m = (
+            self.near_desk_min_clearance_m
+            if float(target[2]) <= self.z_flange_floor_m + 0.015
+            else self.carry_min_clearance_m
+        )
+        if col.colliding or float(col.min_distance_m) < min_req_m:
+            return GuardResult(
+                False,
+                q_cur,
+                sp,
+                yaw_deg,
+                d_mm,
+                pair,
+                f"clearance_{d_mm:.2f}mm<{min_req_m * 1000:.1f}mm_{pair}",
+            )
+        return GuardResult(True, q_next, target, yaw_deg, d_mm, pair, "ok")
+
+
+def _compute_yaw_pair_deg(
+    cube_xy_obs_m: tuple[float, float],
+    cube_yaw_obs_deg: float,
+    box_center_xy_m: tuple[float, float],
+    carry_j6_clamp_deg: float = 35.0,
+) -> tuple[float, float]:
+    aligned = choose_symmetric_yaw_deg(cube_yaw_obs_deg, cube_xy_obs_m)
+    j1_cube_deg = math.degrees(math.atan2(cube_xy_obs_m[1], cube_xy_obs_m[0]))
+    j6_pick = max(-carry_j6_clamp_deg, min(carry_j6_clamp_deg, j1_cube_deg - aligned))
+    box_j1_deg = math.degrees(math.atan2(box_center_xy_m[1], box_center_xy_m[0]))
+    return aligned, box_j1_deg - j6_pick
+
+
+def _read_currents_a(arm: Any, js_efforts: Any) -> list[float]:
+    raw_cur = getattr(arm, "currents", None)
+    if raw_cur is not None and len(raw_cur) >= 6:
+        vals = [float(v) for v in raw_cur[:6]]
+        if all(math.isfinite(v) for v in vals):
+            return vals
+    if js_efforts is not None and len(js_efforts) >= 6:
+        return [float(v) for v in js_efforts[:6]]
+    return [0.0] * 6
+
+
+def _send_g2_async(arm: Any, pos_mm: int, *, speed_mm_s: int = G2_DEFAULT_SPEED_MM_S, force_pct: int = 50) -> int:
+    code = arm.set_gripper_g2_position(
+        int(pos_mm),
+        speed=int(speed_mm_s),
+        force=int(force_pct),
+        wait=False,
+        wait_motion=False,
+    )
+    return int(code)
+
+
+def _summarize_rl_trials(results: list[dict[str, Any]]) -> dict[str, Any]:
+    total = len(results)
+    passed = sum(
+        1
+        for r in results
+        if r.get("status") == "completed" and r.get("ever_over_box") is True and r.get("spawn_zone_cleared") is True
+    )
+    rate = (passed / total) if total > 0 else 0.0
+    motion_vals = [float(r["motion_cycle_s"]) for r in results if r.get("motion_cycle_s") is not None]
+    step_vals = [float(r["steps"]) for r in results if r.get("steps") is not None]
+    return {
+        "total_trials": total,
+        "passed_trials": passed,
+        "success_rate": round(rate, 4),
+        "mean_motion_cycle_s": round(float(np.mean(motion_vals)), 3) if motion_vals else None,
+        "mean_steps": round(float(np.mean(step_vals)), 2) if step_vals else None,
+        "gate_20_95": total >= 20 and rate >= 0.95,
+    }
+
+
+def _movej_checked(
+    arm: Any,
+    backend: MujocoCollisionBackend,
+    q_target: FloatArray,
+    *,
+    speed_rad_s: float = DEFAULT_MOVEJ_SPEED_RAD_S,
+    min_clearance_m: float = MIN_COLLISION_CLEARANCE_M,
+    label: str,
+) -> None:
+    js_code, js = arm.get_joint_states(is_radian=True, num=3)
+    if int(js_code) != 0:
+        raise RuntimeError(f"get_joint_states failed before {label}: {js_code}")
+    q_now = np.asarray(js[0][:6], dtype=np.float64)
+    check_segment_clearance(backend, q_now, q_target, label=label, min_clearance_m=min_clearance_m)
+    code = int(arm.set_servo_angle(angle=q_target.tolist(), speed=speed_rad_s, is_radian=True, wait=True))
+    if code != 0:
+        raise RuntimeError(f"MoveJ {label} failed with code={code}")
+
+
+def _assert_live_arm_healthy(arm: Any) -> None:
+    err = int(getattr(arm, "error_code", 0) or 0)
+    state = int(getattr(arm, "state", -1))
+    if err != 0:
+        raise RuntimeError(f"controller fault during RL servo loop: error_code={err}, state={state}")
+    if state not in REPORT_READY_STATES:
+        raise RuntimeError(f"controller left ready state during RL servo loop: state={state}")
+
+
+def _run_dry_run_check(
+    *,
+    actor: MLPModel,
+    cfg: dict[str, Any],
+    guard: SafetyGuard,
+    backend: MujocoCollisionBackend,
+    box_spec: BoxTaskSpec,
+    policy_start_pos: tuple[float, float, float],
+    air_offset_m: float,
+    pad_center_below_link6_m: float,
+    z_release_tip_m: float,
+    q_arm: FloatArray,
+    g2_gap_mm: float,
+    g2_status: int,
+    det: CubeDetection,
+    device: str,
+) -> dict[str, Any]:
+    if (
+        det.valid
+        and det.cube_center_base_m is not None
+        and det.cube_top_z_m is not None
+        and det.cube_yaw_deg is not None
+    ):
+        cube_xy_obs = (float(det.cube_center_base_m[0]), float(det.cube_center_base_m[1]))
+        cube_top_z_obs = float(det.cube_top_z_m)
+        cube_yaw_obs = float(det.cube_yaw_deg)
+    else:
+        cube_xy_obs = (0.35, -0.05)
+        cube_top_z_obs = DEFAULT_DESK_Z_M + box_spec.cube_size_m
+        cube_yaw_obs = 0.0
+
+    aligned_yaw, box_yaw = _compute_yaw_pair_deg(cube_xy_obs, cube_yaw_obs, box_spec.box_center_xy_m)
+    start_yaw = cable_safe_scheduled_yaw_deg(
+        (policy_start_pos[0], policy_start_pos[1]),
+        aligned_yaw,
+        box_yaw,
+        spawn_y_max_m=guard.spawn_y_max_m,
+        box_cy_m=guard.box_cy_m,
+        max_abs_j6_deg=45.0,
+    )
+    q_pstart, pe_p, re_p = solve_ik_dls(
+        backend, flange_target_matrix(policy_start_pos, start_yaw), q_arm, max_abs_j6_deg=52.0
+    )
+    if pe_p > 0.001 or re_p > 0.3:
+        raise RuntimeError(f"dry-run policy start IK failed: {pe_p * 1000:.2f} mm / {re_p:.2f} deg")
+    preflight_pstart = check_segment_clearance(
+        backend, q_arm, q_pstart, label="scan->policy_start", min_clearance_m=MIN_COLLISION_CLEARANCE_M
+    )
+    ee_pstart, _ = backend.body_pose_in_base("link6", q_pstart)
+    ee_pstart_obs = ee_pstart - np.array([0.0, 0.0, float(air_offset_m)], dtype=np.float64)
+    box_rel = (box_spec.box_center_xy_m[0], box_spec.box_center_xy_m[1], z_release_tip_m)
+    obs = build_policy_obs(
+        q_arm_rad=q_pstart,
+        qd_arm_rad_s=np.zeros(6, dtype=np.float64),
+        ee_pos_m=ee_pstart_obs,
+        ee_vel_m_s=np.zeros(3, dtype=np.float64),
+        g2_gap_mm=g2_gap_mm,
+        g2_status=g2_status,
+        cube_xy_obs_m=cube_xy_obs,
+        cube_top_z_obs_m=cube_top_z_obs,
+        box_release_pos_m=box_rel,
+        prev_action=np.zeros(4, dtype=np.float64),
+        pad_center_below_link6_m=pad_center_below_link6_m,
+        cube_size_m=box_spec.cube_size_m,
+    )
+    # Warmup + latency benchmark on CPU/GPU.
+    _ = infer_action_deterministic(actor, obs, device=device)
+    times_ms: list[float] = []
+    act = np.zeros(4, dtype=np.float64)
+    for _ in range(20):
+        t0 = time.perf_counter()
+        act = infer_action_deterministic(actor, obs, device=device)
+        times_ms.append((time.perf_counter() - t0) * 1000.0)
+    gr = guard.validate_step(
+        action_xyz=act[:3],
+        ee_setpoint_m=ee_pstart,
+        ee_pos_m=ee_pstart,
+        q_current_rad=q_pstart,
+        aligned_yaw_deg=aligned_yaw,
+        box_yaw_deg=box_yaw,
+    )
+    return {
+        "cube_valid": bool(det.valid),
+        "cube_obs_mm": [round(cube_xy_obs[0] * 1000.0, 2), round(cube_xy_obs[1] * 1000.0, 2)],
+        "aligned_yaw_deg": round(aligned_yaw, 2),
+        "start_yaw_deg": round(start_yaw, 2),
+        "box_yaw_deg": round(box_yaw, 2),
+        "scan_to_pstart_min_dist_mm": round(preflight_pstart.min_dist_mm, 2),
+        "obs_dim": int(obs.shape[0]),
+        "obs_min": round(float(obs.min()), 4),
+        "obs_max": round(float(obs.max()), 4),
+        "first_action": [round(float(v), 4) for v in act],
+        "actor_infer_mean_ms": round(float(np.mean(times_ms)), 3),
+        "actor_infer_max_ms": round(float(np.max(times_ms)), 3),
+        "guard_accepted": gr.accepted,
+        "guard_reason": gr.reason,
+        "guard_min_dist_mm": round(gr.min_dist_mm, 2) if math.isfinite(gr.min_dist_mm) else None,
+        "ctrl_dt_s": float(cfg["environment"].get("ctrl_dt", 0.04)),
+    }
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--checkpoint", type=Path, default=DEFAULT_CHECKPOINT)
+    parser.add_argument("--mode", choices=("dry-run", "air-test", "live"), default="dry-run")
+    parser.add_argument("--confirm-motion", action="store_true", help="Required for air-test and live")
+    parser.add_argument("--ip", default=DEFAULT_IP)
+    parser.add_argument("--expected-sn", default=DEFAULT_EXPECTED_SN)
+    parser.add_argument("--kinematics-yaml", type=Path, default=None)
+    parser.add_argument("--camera-sn", default=DEFAULT_CAMERA_SN)
+    parser.add_argument("--calib", type=Path, default=None)
+    parser.add_argument("--trials", type=int, default=1)
+    parser.add_argument("--inter-trial-wait-s", type=float, default=0.0)
+    parser.add_argument("--speed-scale", type=float, default=1.0)
+    parser.add_argument("--max-steps", type=int, default=200)
+    parser.add_argument("--box-xy-margin-m", type=float, default=DEFAULT_BOX_XY_MARGIN_M)
+    parser.add_argument("--near-desk-clearance-mm", type=float, default=1.0)
+    parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
+    parser.add_argument(
+        "--out-dir",
+        type=Path,
+        default=Path(__file__).resolve().parents[3] / "outputs/rl_live",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = parse_args(argv)
+    if args.mode in ("air-test", "live") and not args.confirm_motion:
+        raise SystemExit(f"Refusing --mode {args.mode} without explicit --confirm-motion")
+    if not (0.1 <= float(args.speed_scale) <= 1.0):
+        raise SystemExit("--speed-scale must be within [0.1, 1.0]")
+    if not args.ip:
+        raise SystemExit("--ip is required to connect to a real robot")
+    if args.mode in ("air-test", "live") and not args.expected_sn:
+        raise SystemExit("--expected-sn is required for air-test and live modes")
+
+    air_offset_m = AIR_TEST_Z_OFFSET_M if args.mode == "air-test" else 0.0
+    run_dir = args.out_dir / f"{args.mode}_{time.strftime('%Y%m%d_%H%M%S')}"
+    run_dir.mkdir(parents=True, exist_ok=True)
+
+    actor, cfg = load_actor_only(args.checkpoint, device=args.device)
+    env_cfg = cfg["environment"]
+    ctrl_dt = float(env_cfg.get("ctrl_dt", 0.04))
+    z_desk_nominal = float(env_cfg.get("z_desk_m", DEFAULT_DESK_Z_M))
+    box_spec = BoxTaskSpec.from_packaging_yaml()
+    urdf_path = compose_calibrated_urdf(args.expected_sn, kinematics_yaml=args.kinematics_yaml)
+    drive_z = _urdf_drive_joint_z_from_link6(urdf_path)
+    pad_center_below_m, tip_below_cube_m = g2_pad_heights_below_link6_m(
+        box_spec.cube_size_m, drive_z_from_link6_m=drive_z
+    )
+    rim_z = box_spec.rim_z_m(z_desk_nominal)
+    z_flange_floor = z_desk_nominal + float(env_cfg.get("cube_tip_clearance_m", 0.005)) + tip_below_cube_m
+    z_release_flange = max(rim_z + box_spec.release_bottom_clearance_m + tip_below_cube_m + 0.005, 0.385)
+    z_release_tip = z_release_flange - pad_center_below_m
+    scan_policy_pos = tuple(float(v) for v in env_cfg.get("scan_flange_pos_m", [0.320, 0.000, 0.380]))
+    policy_start_pos = (scan_policy_pos[0], scan_policy_pos[1], scan_policy_pos[2] + air_offset_m)
+    ws_x = tuple(float(v) for v in env_cfg.get("workspace_x_m", [0.220, 0.540]))
+    ws_y = tuple(float(v) for v in env_cfg.get("workspace_y_m", [-0.250, 0.350]))
+    ws_z_max = float(env_cfg.get("workspace_z_max_m", 0.440))
+
+    if args.calib is not None:
+        calib = load_camera_calibration(args.calib)
+        assert calib.t_flange_optical_cv is not None
+        t_link6_cam = calib.t_flange_optical_cv
+    else:
+        t_link6_cam = compute_link_to_frame_transform(urdf_path, "link6", "d435_color_optical_frame")
+
+    backend = build_collision_backend(
+        urdf_path,
+        z_desk_m=z_desk_nominal,
+        box_spec=box_spec,
+        include_box=True,
+        box_xy_margin_m=float(args.box_xy_margin_m),
+        gripper_drive_rad=gripper_g2_gap_m_to_sim_drive(box_spec.cube_size_m),
+    )
+    guard = SafetyGuard(
+        backend,
+        ws_x_m=(ws_x[0], ws_x[1]),
+        ws_y_m=(ws_y[0], ws_y[1]),
+        z_flange_floor_m=z_flange_floor,
+        ws_z_max_m=ws_z_max,
+        air_test_offset_m=air_offset_m,
+        action_scale_xyz_m=float(env_cfg.get("action_scale_xyz_m", 0.012)),
+        speed_scale=float(args.speed_scale),
+        setpoint_leash_m=float(env_cfg.get("setpoint_leash_m", 0.030)),
+        spawn_y_max_m=float(env_cfg.get("spawn_y_range_m", [-0.210, 0.095])[1]),
+        box_cy_m=box_spec.box_center_xy_m[1],
+        near_desk_min_clearance_m=float(args.near_desk_clearance_mm) / 1000.0,
+    )
+    perceptor = TabletopCubePerceptor(CubePerceptionConfig(desk_z_prior_m=z_desk_nominal))
+
+    from xarm.wrapper import XArmAPI
+
+    arm = XArmAPI(args.ip, do_not_open=False, is_radian=True)
+    try:
+        time.sleep(0.3)
+        status_before = _check_arm_and_g2_readonly(arm, args.expected_sn)
+        q_cur = np.asarray(status_before["q_rad"], dtype=np.float64)
+        print(f"[PRECHECK] SN={status_before['sn']} state={status_before['state']} err={status_before['error_code']}")
+        print(
+            f"[PRECHECK] g2={status_before['g2_pos_mm']}mm status={status_before['g2_status']} "
+            f"ckpt={args.checkpoint.name} mode={args.mode} speed_scale={args.speed_scale}"
+        )
+
+        with RealSenseCamera(serial=args.camera_sn, color_res=(848, 480), depth_res=(848, 480), fps=30) as cam:
+            if args.mode == "dry-run":
+                js_code, js = arm.get_joint_states(is_radian=True, num=3)
+                if int(js_code) != 0:
+                    raise RuntimeError(f"get_joint_states failed: {js_code}")
+                q_arm = np.asarray(js[0][:6], dtype=np.float64)
+                ee_pos, ee_rot = backend.body_pose_in_base("link6", q_arm)
+                t_base_l6 = np.eye(4, dtype=np.float64)
+                t_base_l6[:3, :3] = ee_rot
+                t_base_l6[:3, 3] = ee_pos
+                det, rgb, depth_m, _ = perceptor.capture_and_detect(cam, t_base_l6 @ t_link6_cam, warmup=6, samples=3)
+                _save_frame(run_dir / "dry_run_frame.npz", rgb, depth_m, det)
+                dry_report = _run_dry_run_check(
+                    actor=actor,
+                    cfg=cfg,
+                    guard=guard,
+                    backend=backend,
+                    box_spec=box_spec,
+                    policy_start_pos=policy_start_pos,
+                    air_offset_m=air_offset_m,
+                    pad_center_below_link6_m=pad_center_below_m,
+                    z_release_tip_m=z_release_tip,
+                    q_arm=q_arm,
+                    g2_gap_mm=float(status_before["g2_pos_mm"]),
+                    g2_status=int(status_before["g2_status"]),
+                    det=det,
+                    device=args.device,
+                )
+                summary = {
+                    "mode": "dry-run",
+                    "checkpoint": str(args.checkpoint.resolve()),
+                    "status_before": status_before,
+                    "dry_run": dry_report,
+                }
+                (run_dir / "summary.json").write_text(
+                    json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+                )
+                print("[DRY_RUN]", json.dumps(dry_report, ensure_ascii=False))
+                return
+
+            # Motion modes (air-test / live): strictly requires --confirm-motion (checked above).
+            prepare_arm_for_motion(arm, mode=MODE_POSITION)
+            q_scan, pe_s, re_s = solve_ik_dls(backend, flange_target_matrix(SCAN_FLANGE_POS_M, 0.0), q_cur)
+            if pe_s > 0.001 or re_s > 0.3:
+                raise RuntimeError(f"SCAN IK failed: {pe_s * 1000:.2f} mm / {re_s:.2f} deg")
+            _movej_checked(arm, backend, q_scan, label="start->scan")
+            _send_g2_async(arm, 84)
+            time.sleep(0.9)
+
+            trial_results: list[dict[str, Any]] = []
+            half_in_x = box_spec.box_outer_size_m[0] * 0.5 - box_spec.box_wall_thickness_m - 0.015
+            half_in_y = box_spec.box_outer_size_m[1] * 0.5 - box_spec.box_wall_thickness_m - 0.015
+            g2_servo_speed_mm_s = max(15, int(round(G2_DEFAULT_SPEED_MM_S * float(args.speed_scale))))
+            throttler = G2CommandThrottler(
+                initial_gap_m=G2_OPEN_GAP_M,
+                action_scale_gap_m=float(env_cfg.get("action_scale_gap_m", 0.008)) * float(args.speed_scale),
+            )
+
+            for trial_idx in range(1, int(args.trials) + 1):
+                if trial_idx > 1 and float(args.inter_trial_wait_s) > 0.0:
+                    _countdown_wait(
+                        float(args.inter_trial_wait_s),
+                        completed_trial=trial_idx - 1,
+                        total_trials=int(args.trials),
+                    )
+                ee_s, rot_s = backend.body_pose_in_base("link6", q_scan)
+                t_base_scan = np.eye(4, dtype=np.float64)
+                t_base_scan[:3, :3] = rot_s
+                t_base_scan[:3, 3] = ee_s
+                t_base_cam = t_base_scan @ t_link6_cam
+                if args.mode == "live":
+                    det, rgb, depth_m = _wait_for_live_cube(
+                        perceptor, cam, t_base_cam, trial_num=trial_idx, total_trials=int(args.trials)
+                    )
+                else:
+                    det, rgb, depth_m, _ = perceptor.capture_and_detect(cam, t_base_cam, warmup=4, samples=3)
+                _save_frame(run_dir / f"trial_{trial_idx:02d}_pre.npz", rgb, depth_m, det)
+                if (
+                    not det.valid
+                    or det.cube_center_base_m is None
+                    or det.cube_top_z_m is None
+                    or det.cube_yaw_deg is None
+                ):
+                    raise RuntimeError(f"trial {trial_idx} invalid cube detection: {det.reason}")
+
+                cx, cy, _ = (
+                    float(det.cube_center_base_m[0]),
+                    float(det.cube_center_base_m[1]),
+                    float(det.cube_center_base_m[2]),
+                )
+                if not (
+                    SPAWN_X_RANGE_M[0] <= cx <= SPAWN_X_RANGE_M[1] and SPAWN_Y_RANGE_M[0] <= cy <= SPAWN_Y_RANGE_M[1]
+                ):
+                    msg = f"cube XY ({cx * 1000:.1f}, {cy * 1000:.1f}) mm outside safe spawn zone"
+                    if int(args.trials) <= 1:
+                        raise RuntimeError(msg)
+                    rec = {
+                        "trial": trial_idx,
+                        "mode": args.mode,
+                        "status": "plan_rejected",
+                        "aborted_reason": msg,
+                        "cube_obs_mm": [round(cx * 1000.0, 2), round(cy * 1000.0, 2)],
+                        "cube_yaw_deg": round(float(det.cube_yaw_deg), 2),
+                        "steps": 0,
+                        "motion_cycle_s": None,
+                        "ever_over_box": False,
+                        "spawn_zone_cleared": False,
+                    }
+                    trial_results.append(rec)
+                    print("[TRIAL]", json.dumps(rec, ensure_ascii=False), flush=True)
+                    (run_dir / "summary.json").write_text(
+                        json.dumps(
+                            {
+                                "mode": args.mode,
+                                "checkpoint": str(args.checkpoint),
+                                "metrics": _summarize_rl_trials(trial_results),
+                                "trials": trial_results,
+                            },
+                            indent=2,
+                        )
+                        + "\n",
+                        encoding="utf-8",
+                    )
+                    continue
+                cube_xy_obs = (cx, cy)
+                cube_top_z_obs = float(det.cube_top_z_m)
+                aligned_yaw, box_yaw = _compute_yaw_pair_deg(
+                    cube_xy_obs, float(det.cube_yaw_deg), box_spec.box_center_xy_m
+                )
+                start_yaw = cable_safe_scheduled_yaw_deg(
+                    (policy_start_pos[0], policy_start_pos[1]),
+                    aligned_yaw,
+                    box_yaw,
+                    spawn_y_max_m=guard.spawn_y_max_m,
+                    box_cy_m=guard.box_cy_m,
+                    max_abs_j6_deg=45.0,
+                )
+                q_pstart, pe_p, re_p = solve_ik_dls(
+                    backend, flange_target_matrix(policy_start_pos, start_yaw), q_scan, max_abs_j6_deg=52.0
+                )
+                if pe_p > 0.001 or re_p > 0.3:
+                    raise RuntimeError(f"policy start IK failed: {pe_p * 1000:.2f} mm / {re_p:.2f} deg")
+                _movej_checked(arm, backend, q_pstart, label="scan->policy_start")
+                prepare_arm_for_motion(arm, mode=MODE_SERVO)
+
+                box_rel_pos = (box_spec.box_center_xy_m[0], box_spec.box_center_xy_m[1], z_release_tip)
+                ee_sp, _ = backend.body_pose_in_base("link6", q_pstart)
+                ee_prev = ee_sp.copy()
+                ee_vel_lpf = np.zeros(3, dtype=np.float64)
+                prev_act = np.zeros(4, dtype=np.float64)
+                throttler.reset(initial_gap_m=G2_OPEN_GAP_M, now_s=time.monotonic())
+
+                ever_over_box = False
+                ever_caught = False
+                g2_stall_count = 0
+                prev_g2_mm: float | None = None
+                press_protect_steps = 0
+                max_abs_currents_a = np.zeros(6, dtype=np.float64)
+                release_hold = 0
+                aborted_reason: str | None = None
+                step_log_path = run_dir / f"trial_{trial_idx:02d}_steps.jsonl"
+                t_trial0 = time.monotonic()
+                n_steps_done = 0
+                min_dist_trial_mm = math.inf
+                g2_cmds_sent = 0
+                caught_steps = 0
+                last_caught_ee_mm: list[float] | None = None
+                release_ee_mm: list[float] | None = None
+                last_ee_z_m = float(ee_sp[2])
+
+                with step_log_path.open("w", encoding="utf-8") as step_fh:
+                    for step_i in range(1, int(args.max_steps) + 1):
+                        tick_t0 = time.monotonic()
+                        _assert_live_arm_healthy(arm)
+                        js_code, js = arm.get_joint_states(is_radian=True, num=3)
+                        g_code, g_mm = arm.get_gripper_g2_position()
+                        gs_code, g_status = _read_g2_status(arm, check_baud=False)
+                        if int(js_code) != 0 or int(g_code) != 0 or int(gs_code) != 0:
+                            aborted_reason = f"poll_error_js{js_code}_g{g_code}_gs{gs_code}"
+                            break
+                        q_arm = np.asarray(js[0][:6], dtype=np.float64)
+                        qd_arm = np.asarray(js[1][:6], dtype=np.float64)
+                        efforts_nm = [float(v) for v in js[2][:6]]
+                        currents_a = _read_currents_a(arm, efforts_nm)
+                        max_abs_currents_a = np.maximum(
+                            max_abs_currents_a, np.abs(np.asarray(currents_a, dtype=np.float64))
+                        )
+                        ee_now, _ = backend.body_pose_in_base("link6", q_arm)
+                        ee_vel_raw = (ee_now - ee_prev) / ctrl_dt
+                        ee_vel_lpf = 0.5 * ee_vel_lpf + 0.5 * ee_vel_raw
+                        ee_prev = ee_now.copy()
+
+                        if (
+                            (not ever_over_box)
+                            and (18.0 <= float(g_mm) <= 32.0)
+                            and (throttler.gap_cmd_m < float(g_mm) / 1000.0 - 0.002)
+                            and (prev_g2_mm is not None and abs(float(g_mm) - prev_g2_mm) <= 1.0)
+                        ):
+                            g2_stall_count += 1
+                        else:
+                            g2_stall_count = 0
+                        prev_g2_mm = float(g_mm)
+                        caught_hw = is_g2_caught_valid(g_status, float(g_mm))
+                        stalled_on_cube = (g2_stall_count >= 2) and (float(ee_now[2]) <= guard.z_flange_floor_m + 0.030)
+                        press_protect = caught_hw or stalled_on_cube
+                        ever_caught |= press_protect
+                        if press_protect:
+                            press_protect_steps += 1
+                        obs_g2_status = G2_STATUS_CAUGHT if press_protect else int(g_status)
+
+                        ee_now_obs = ee_now - np.array([0.0, 0.0, air_offset_m], dtype=np.float64)
+                        obs = build_policy_obs(
+                            q_arm_rad=q_arm,
+                            qd_arm_rad_s=qd_arm,
+                            ee_pos_m=ee_now_obs,
+                            ee_vel_m_s=ee_vel_lpf,
+                            g2_gap_mm=float(g_mm),
+                            g2_status=obs_g2_status,
+                            cube_xy_obs_m=cube_xy_obs,
+                            cube_top_z_obs_m=cube_top_z_obs,
+                            box_release_pos_m=box_rel_pos,
+                            prev_action=prev_act,
+                            pad_center_below_link6_m=pad_center_below_m,
+                            cube_size_m=box_spec.cube_size_m,
+                        )
+                        act = infer_action_deterministic(actor, obs, device=args.device)
+                        gr = guard.validate_step(
+                            action_xyz=act[:3],
+                            ee_setpoint_m=ee_sp,
+                            ee_pos_m=ee_now,
+                            q_current_rad=q_arm,
+                            aligned_yaw_deg=aligned_yaw,
+                            box_yaw_deg=box_yaw,
+                            block_descent=press_protect,
+                        )
+                        if not gr.accepted:
+                            aborted_reason = f"guard_reject:{gr.reason}"
+                            step_fh.write(json.dumps({"step": step_i, "accepted": False, "reason": gr.reason}) + "\n")
+                            break
+
+                        # 100 Hz (4 x 10 ms) linearly interpolated servo commands.
+                        for sub in range(1, 5):
+                            alpha = sub / 4.0
+                            q_sub = (1.0 - alpha) * q_arm + alpha * gr.q_next
+                            sc = int(arm.set_servo_angle_j(angles=q_sub.tolist(), is_radian=True))
+                            if sc != 0:
+                                aborted_reason = f"set_servo_angle_j_code_{sc}"
+                                break
+                            sub_deadline = tick_t0 + sub * (ctrl_dt / 4.0)
+                            rem = sub_deadline - time.monotonic()
+                            if rem > 0.0:
+                                time.sleep(rem)
+                        if aborted_reason is not None:
+                            break
+
+                        min_gap_override = (
+                            0.050 if ((not ever_caught) and float(ee_now[2]) > guard.z_flange_floor_m + 0.025) else None
+                        )
+                        suppress_close_below = float(g_mm) if (caught_hw and not ever_over_box) else None
+                        g2_sent_mm = throttler.step(
+                            float(act[3]),
+                            time.monotonic(),
+                            min_gap_override_m=min_gap_override,
+                            suppress_close_below_mm=suppress_close_below,
+                        )
+                        if g2_sent_mm is not None:
+                            gc = _send_g2_async(arm, g2_sent_mm, speed_mm_s=g2_servo_speed_mm_s)
+                            if gc != 0:
+                                aborted_reason = f"g2_cmd_code_{gc}"
+                                break
+
+                        ee_sp = gr.target_pos_m.copy()
+                        prev_act = np.clip(act, -1.0, 1.0)
+                        n_steps_done = step_i
+                        last_ee_z_m = float(ee_now[2])
+                        if math.isfinite(gr.min_dist_mm):
+                            min_dist_trial_mm = min(min_dist_trial_mm, float(gr.min_dist_mm))
+                        if g2_sent_mm is not None:
+                            g2_cmds_sent += 1
+
+                        in_box_xy = (
+                            abs(float(ee_now[0]) - box_spec.box_center_xy_m[0]) <= half_in_x
+                            and abs(float(ee_now[1]) - box_spec.box_center_xy_m[1]) <= half_in_y
+                        )
+                        caught = caught_hw
+                        ee_mm_rounded = [round(float(v) * 1000.0, 2) for v in ee_now]
+                        if caught:
+                            caught_steps += 1
+                            last_caught_ee_mm = ee_mm_rounded
+                        if in_box_xy and float(ee_now[2]) - pad_center_below_m >= rim_z - 0.010 + air_offset_m:
+                            ever_over_box = True
+                        if ever_over_box and release_ee_mm is None and float(g_mm) >= 31.0:
+                            release_ee_mm = ee_mm_rounded
+                        if ever_over_box and float(g_mm) >= 55.0 and not caught:
+                            release_hold += 1
+                        else:
+                            release_hold = 0
+
+                        step_fh.write(
+                            json.dumps(
+                                {
+                                    "step": step_i,
+                                    "ee_mm": ee_mm_rounded,
+                                    "g2_mm": int(g_mm),
+                                    "g2_status": int(g_status),
+                                    "g2_sent_mm": g2_sent_mm,
+                                    "press_protect": press_protect,
+                                    "currents_a": [round(v, 3) for v in currents_a],
+                                    "efforts_nm": [round(v, 3) for v in efforts_nm],
+                                    "min_dist_mm": round(gr.min_dist_mm, 2),
+                                    "act": [round(float(v), 3) for v in prev_act],
+                                }
+                            )
+                            + "\n"
+                        )
+                        if release_hold >= 5:
+                            break
+
+                motion_s = time.monotonic() - t_trial0
+                if args.mode == "live":
+                    print(
+                        f"[POST {trial_idx}/{args.trials}] 正在回扫描位复检，请等待倒计时提示后再放置下一块红块...",
+                        flush=True,
+                    )
+                prepare_arm_for_motion(arm, mode=MODE_POSITION)
+                _send_g2_async(arm, 84)
+                time.sleep(0.5)
+                retreat_clearance_m = (
+                    0.001 if last_ee_z_m <= guard.z_flange_floor_m + 0.020 else MIN_COLLISION_CLEARANCE_M
+                )
+                _movej_checked(
+                    arm,
+                    backend,
+                    q_scan,
+                    min_clearance_m=retreat_clearance_m,
+                    label="policy_end->scan",
+                )
+                if args.mode == "live":
+                    det_post, rgb_post, depth_post, _ = perceptor.capture_and_detect(
+                        cam, t_base_cam, warmup=2, samples=3
+                    )
+                    _save_frame(run_dir / f"trial_{trial_idx:02d}_post.npz", rgb_post, depth_post, det_post)
+                    cleared, clear_reason = is_spawn_zone_cleared(cube_xy_obs, det_post, ever_over_box=ever_over_box)
+                else:
+                    cleared = aborted_reason is None
+                    clear_reason = "non_live_ok" if cleared else "non_live_aborted"
+                rec = {
+                    "trial": trial_idx,
+                    "mode": args.mode,
+                    "status": "aborted" if aborted_reason else "completed",
+                    "aborted_reason": aborted_reason,
+                    "cube_obs_mm": [round(cx * 1000.0, 2), round(cy * 1000.0, 2)],
+                    "cube_yaw_deg": round(float(det.cube_yaw_deg), 2),
+                    "steps": n_steps_done,
+                    "motion_cycle_s": round(motion_s, 3),
+                    "min_dist_mm": round(min_dist_trial_mm, 2) if math.isfinite(min_dist_trial_mm) else None,
+                    "g2_cmds": g2_cmds_sent,
+                    "caught_steps": caught_steps,
+                    "press_protect_steps": press_protect_steps,
+                    "max_abs_currents_a": [round(float(v), 3) for v in max_abs_currents_a],
+                    "release_ee_mm": release_ee_mm if release_ee_mm is not None else last_caught_ee_mm,
+                    "ever_over_box": ever_over_box,
+                    "spawn_zone_cleared": bool(cleared),
+                    "post_clear_reason": clear_reason,
+                }
+                trial_results.append(rec)
+                print("[TRIAL]", json.dumps(rec, ensure_ascii=False), flush=True)
+                metrics = _summarize_rl_trials(trial_results)
+                (run_dir / "summary.json").write_text(
+                    json.dumps(
+                        {
+                            "mode": args.mode,
+                            "checkpoint": str(args.checkpoint),
+                            "metrics": metrics,
+                            "trials": trial_results,
+                        },
+                        indent=2,
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+                if aborted_reason is not None and not (
+                    int(args.trials) > 1 and aborted_reason.startswith("guard_reject:")
+                ):
+                    raise RuntimeError(f"trial {trial_idx} aborted: {aborted_reason}")
+            print("[SUMMARY]", json.dumps(_summarize_rl_trials(trial_results), ensure_ascii=False), flush=True)
+    finally:
+        arm.disconnect()
+
+
+if __name__ == "__main__":
+    main()

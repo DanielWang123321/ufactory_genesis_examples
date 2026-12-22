@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""Actor-only evaluation CLI for Asymmetric PPO Sim2Real pick-and-place checkpoints.
+
+Strictly passes ONLY ``obs["policy"]`` (33 dims, zero force/truth) into the
+loaded Actor policy to prove deployment parity without Critic inputs.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from copy import deepcopy
+from pathlib import Path
+from typing import Any
+
+import imageio.v2 as imageio
+import numpy as np
+import torch
+import yaml
+from rsl_rl.runners import OnPolicyRunner
+
+REPO_ROOT = Path(__file__).resolve().parents[4]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from ufactory.training import assert_actor_only_obs_group
+from ufactory.training.rsl_rl import RslRlVecEnvWrapper, rsl_rl_inference_policy
+
+from examples.rl.sim2real_pick_place.rl.env import DEFAULT_RECIPE_PATH, Sim2RealBoxPickPlaceEnv
+
+
+def _parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--checkpoint", type=Path, required=True)
+    parser.add_argument("--recipe", type=Path, default=None)
+    parser.add_argument("--episodes", type=int, default=16)
+    parser.add_argument("--num-envs", type=int, default=16)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--dr", dest="dr", action="store_true", default=True)
+    parser.add_argument("--no-dr", dest="dr", action="store_false")
+    parser.add_argument("--record-video", type=Path, default=None, help="Optional B=1 GLB MP4 output path")
+    parser.add_argument("--device", choices=("gpu", "cpu"), default="gpu")
+    parser.add_argument("--out-json", type=Path, default=None)
+    return parser.parse_args()
+
+
+def _summarize_records(records: list[dict[str, float]], elapsed_s: float) -> dict[str, Any]:
+    n = len(records)
+    if n == 0:
+        raise RuntimeError("no episodes completed")
+
+    def _mean(key: str) -> float:
+        return round(float(np.mean([r[key] for r in records])), 4)
+
+    return {
+        "episodes": n,
+        "elapsed_s": round(elapsed_s, 3),
+        "success_rate": _mean("success"),
+        "drop_rate": _mean("dropped"),
+        "timeout_rate": _mean("timeout"),
+        "grasp_rate": _mean("ever_grasped"),
+        "lift_rim_rate": _mean("ever_lifted_rim"),
+        "over_box_rate": _mean("ever_over_box"),
+        "box_contact_any_rate": round(float(np.mean([r["box_contact_steps"] > 0 for r in records])), 4),
+        "table_contact_any_rate": round(float(np.mean([r["table_contact_steps"] > 0 for r in records])), 4),
+        "mean_ik_rejects": _mean("ik_rejects"),
+        "mean_return": _mean("ep_return"),
+        "mean_ep_len": _mean("ep_len"),
+    }
+
+
+def main() -> None:
+    args = _parse_args()
+    ckpt_path = args.checkpoint.resolve()
+    if not ckpt_path.is_file():
+        raise FileNotFoundError(f"checkpoint not found: {ckpt_path}")
+
+    resolved_cfg = ckpt_path.parent / "resolved_config.yaml"
+    if args.recipe is not None:
+        cfg = yaml.safe_load(args.recipe.read_text(encoding="utf-8"))
+    elif resolved_cfg.is_file():
+        cfg = yaml.safe_load(resolved_cfg.read_text(encoding="utf-8"))
+    else:
+        cfg = yaml.safe_load(DEFAULT_RECIPE_PATH.read_text(encoding="utf-8"))
+
+    env_cfg = dict(cfg["environment"])
+    reward_cfg = dict(cfg["reward"])
+    train_cfg = deepcopy(cfg["train"])
+    record_video = args.record_video is not None
+    num_envs = 1 if record_video else max(1, min(int(args.num_envs), int(args.episodes)))
+
+    env = Sim2RealBoxPickPlaceEnv(
+        num_envs=num_envs,
+        env_cfg=env_cfg,
+        reward_cfg=reward_cfg,
+        dr_enabled=bool(args.dr),
+        high_fidelity=record_video,
+        capture=record_video,
+        device=args.device,
+        seed=int(args.seed),
+    )
+    vec_env = RslRlVecEnvWrapper(env)
+    runner = OnPolicyRunner(vec_env, train_cfg, log_dir=None, device=str(env.device))
+    runner.load(str(ckpt_path), map_location=str(env.device))
+    actor = runner.get_inference_policy(device=str(env.device))
+    policy = rsl_rl_inference_policy(actor, obs_key="policy")
+
+    obs, _ = env.reset()
+    records: list[dict[str, float]] = []
+    frames: list[np.ndarray] = []
+    t0 = time.monotonic()
+    target_eps = 1 if record_video else int(args.episodes)
+
+    with torch.inference_mode():
+        while len(records) < target_eps:
+            # STRICT Actor-only input: never pass obs["critic"] or any privileged tensor!
+            policy_only = assert_actor_only_obs_group({"policy": obs["policy"]})
+            actions = policy(policy_only)
+            obs, _, terminated, truncated, extras = env.step(actions)
+            if record_video and env.camera is not None and (int(env.episode_length_buf[0].item()) % 2 == 0):
+                frames.append(env.camera.render(rgb=True)[0])
+            if "terminal" in extras:
+                term = extras["terminal"]
+                count = int(term["success"].numel())
+                for i in range(count):
+                    if len(records) >= target_eps:
+                        break
+                    records.append({k: float(v[i].item()) for k, v in term.items()})
+
+    elapsed_s = time.monotonic() - t0
+    summary = _summarize_records(records, elapsed_s)
+    summary["checkpoint"] = str(ckpt_path)
+    summary["dr_enabled"] = bool(args.dr)
+    summary["actor_only_obs_dim"] = int(env.num_obs)
+
+    if record_video and frames:
+        args.record_video.parent.mkdir(parents=True, exist_ok=True)
+        imageio.mimsave(str(args.record_video), frames, fps=12.5, macro_block_size=1)
+        summary["video_path"] = str(args.record_video.resolve())
+        summary["video_frames"] = len(frames)
+
+    if args.out_json is not None:
+        args.out_json.parent.mkdir(parents=True, exist_ok=True)
+        args.out_json.write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    print("[EVAL_DONE]", json.dumps(summary, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  lint:
+    name: ruff lint & format
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install ruff
+        run: pip install ruff==0.17.1
+      - name: Ruff check & format
+        run: |
+          ruff check .
+          ruff format --check .
+
+  cpu-tests:
+    name: CPU tests (py${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "torch>=2.8" --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install git+https://github.com/xArm-Developer/ufactory_genesis.git
+          python -m pip install -e ".[rl,dev]"
+      - name: CPU contract and docs tests
+        run: pytest tests/ -m "not gpu and not slow and not integration and not display and not hardware" -q

@@ -1,0 +1,129 @@
+# Force-Free Asymmetric PPO Sim2Real pick-and-place recipe (xArm6 + G2 + D435 -> packaging box).
+# Calibrated against Stage A 20/20 live acceptance baseline (20261222_141942/summary.json).
+schema_version: 1
+
+environment:
+  task_name: sim2real_box_pick_place
+  env_version: 1
+  num_envs: 256
+  num_obs: 33
+  num_privileged_obs: 52
+  num_actions: 4
+  ctrl_dt: 0.04
+  sim_rate_hz: 250
+  substeps: 2
+  episode_length_s: 8.0
+  z_desk_m: -0.0061
+  spawn_x_range_m: [0.275, 0.505]
+  spawn_y_range_m: [-0.210, 0.095]
+  spawn_yaw_range_deg: [-45.0, 45.0]
+  scan_flange_pos_m: [0.320, 0.000, 0.380]
+  pre_grasp_gap_m: 0.084
+  close_floor_gap_m: 0.015
+  action_scale_xyz_m: 0.012
+  action_scale_gap_m: 0.008
+  action_clip: 1.0
+  setpoint_leash_m: 0.030
+  g2_speed_percent: 50.0
+  g2_force_percent: 50.0
+  workspace_x_m: [0.220, 0.540]
+  workspace_y_m: [-0.250, 0.350]
+  workspace_z_max_m: 0.440
+  box_xy_margin_m: 0.025
+  rim_clearance_m: 0.040
+  carry_j6_clamp_deg: 35.0
+  release_gap_m: 0.055
+  min_lift_above_desk_m: 0.060
+  cube_tip_clearance_m: 0.005
+  success_hold_steps: 5
+  g2_caught_force_threshold_n: 0.5
+  g2_caught_gap_min_m: 0.015
+  g2_caught_gap_max_m: 0.042
+  dr:
+    enabled: true
+    z_desk_err_m: 0.002
+    cube_xy_noise_m: 0.0025
+    cube_z_noise_m: 0.0015
+    cube_yaw_err_deg: 8.0
+    cube_mass_range_kg: [0.012, 0.030]
+    cube_friction_range: [0.7, 1.3]
+    g2_delay_steps_range: [2, 3]
+    g2_pad_comp_range_m: [0.0, 0.0025]
+    box_xy_err_m: 0.010
+    joint_pos_noise_rad: 0.002
+    joint_vel_noise_rad_s: 0.02
+    ee_pos_noise_m: 0.0015
+    ee_vel_noise_m_s: 0.01
+
+reward:
+  reach_potential: 10.0
+  descend_align_potential: 6.0
+  grasp_potential: 6.0
+  lift_potential: 35.0
+  transit_potential: 35.0
+  release_potential: 12.0
+  in_box_settle_potential: 10.0
+  first_grasp: 3.0
+  first_lift_rim: 6.0
+  first_over_box: 8.0
+  success: 40.0
+  box_contact_penalty: 1.5
+  table_contact_penalty: 1.0
+  drop_penalty: 10.0
+  high_release_penalty: 6.0
+  action_rate_penalty: 0.02
+  action_penalty: 0.002
+  action_saturation_penalty: 0.05
+  ik_reject_penalty: 0.5
+  step_penalty: 0.01
+
+train:
+  algorithm:
+    class_name: PPO
+    clip_param: 0.2
+    desired_kl: 0.01
+    entropy_coef: 0.005
+    gamma: 0.99
+    lam: 0.95
+    learning_rate: 3.0e-4
+    max_grad_norm: 1.0
+    num_learning_epochs: 5
+    num_mini_batches: 8
+    schedule: fixed
+    use_clipped_value_loss: true
+    value_loss_coef: 1.0
+    rnd_cfg: null
+    symmetry_cfg: null
+  actor:
+    class_name: MLPModel
+    hidden_dims: [256, 256]
+    activation: elu
+    obs_normalization: true
+    distribution_cfg:
+      class_name: GaussianDistribution
+      init_std: 0.45
+      std_type: scalar
+      std_range: [0.16, 0.65]
+  critic:
+    class_name: MLPModel
+    hidden_dims: [256, 256]
+    activation: elu
+    obs_normalization: true
+  obs_groups:
+    actor: [policy]
+    critic: [critic]
+  runner:
+    checkpoint: -1
+    experiment_name: sim2real_box_pick_place
+    load_run: -1
+    log_interval: 1
+    max_iterations: 1500
+    record_interval: -1
+    resume: false
+    resume_path: null
+    run_name: ""
+  num_steps_per_env: 32
+  save_interval: 50
+  seed: 1
+  run_name: ""
+  logger: tensorboard
