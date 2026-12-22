@@ -17,13 +17,12 @@ import pytest
 import torch
 
 gs = pytest.importorskip("genesis")
-from ufactory.training.reach_evaluation import (  # noqa: E402
+from examples.rl.reach.env import XArm6ReachEnv  # noqa: E402
+from examples.rl.reach.evaluation import (  # noqa: E402
     evaluate_fixed_targets,
     sample_reach_targets,
     summarize_reach_reports,
 )
-
-from examples.rl.reach.env import XArm6ReachEnv  # noqa: E402
 
 SIM_DT = 0.004
 N_PHYS_STEPS = 5  # 250 Hz physics / 50 Hz control tick
@@ -348,8 +347,9 @@ def test_resume_environment_count_is_checked_before_creating_output(tmp_path, mo
 
 
 def test_resolve_reach_robot_prefers_cli_then_config_yaml_then_default(tmp_path):
-    from ufactory.training import build_reach_task_configs, write_training_config
+    from ufactory.training import write_training_config
 
+    from examples.rl.reach.config import build_reach_task_configs
     from examples.rl.reach.runtime import DEFAULT_RECIPE, resolve_reach_robot
 
     config_path = tmp_path / "config.yaml"
@@ -557,12 +557,12 @@ def test_realtime_clock_delays_deadline_after_overrun(monkeypatch):
 
 def _write_dummy_reach_checkpoint(directory: Path) -> Path:
     from ufactory.training import (
-        build_reach_task_configs,
         load_training_config,
         write_checkpoint_manifest,
         write_training_config,
     )
 
+    from examples.rl.reach.config import build_reach_task_configs
     from examples.rl.reach.runtime import DEFAULT_RECIPE
 
     env_cfg, reward_cfg, robot_cfg = build_reach_task_configs("xarm6", recipe_path=DEFAULT_RECIPE)

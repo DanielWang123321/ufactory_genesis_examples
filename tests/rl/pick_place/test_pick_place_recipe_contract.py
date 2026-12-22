@@ -84,11 +84,10 @@ def test_training_provenance_hashes_existing_shared_policy_files() -> None:
         "simulation/joint_servo.py",
         "simulation/physics.py",
         "control/dynamics_chain.py",
-        "training/logic/__init__.py",
         "training/artifacts.py",
         "training/runner.py",
         "training/runtime.py",
-        "training/tasks.py",
+        "training/train_config.py",
     ):
         assert f'ufactory_pkg_root / "{relative_path}"' in source
     paths = re.findall(r'ufactory_pkg_root / "([^"]+)"', source)

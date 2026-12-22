@@ -41,14 +41,18 @@ from ufactory.config import load_runtime_config
 from ufactory.robots.paths import robot_visual_glb_urdf
 from ufactory.simulation.compat import require_genesis_runtime
 from ufactory.training import (
-    REACH_RL_ROBOTS,
-    build_reach_task_configs,
     detect_checkpoint_framework,
     validate_and_load_rsl_checkpoint,
     validate_checkpoint_artifacts,
 )
 from ufactory.visualization.glb import glb_pbr_surfaces, glb_view_surface
 
+from .config import (
+    REACH_RL_ROBOTS,
+    REACH_RUNTIME_ENV_CONTRACT_KEYS,
+    build_reach_task_configs,
+    validate_reach_checkpoint_contract,
+)
 from .realtime_env import RealtimeReachEnv
 from .realtime_viewer import RealtimeClock, shutdown, start_viewer, warmup
 
@@ -102,6 +106,8 @@ def main() -> None:
             expected_task="reach",
             expected_robot_key=runtime_config.robot.key,
             expected_runtime_env=expected_env,
+            runtime_env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
+            task_validator=validate_reach_checkpoint_contract,
         )
     else:
         _loaded = None
@@ -112,6 +118,8 @@ def main() -> None:
             expected_robot_key=runtime_config.robot.key,
             expected_runtime_env=expected_env,
             expected_framework="sb3",
+            runtime_env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
+            task_validator=validate_reach_checkpoint_contract,
         )
     env_cfg = dict(artifact["env"])
     env_cfg["num_envs"] = args.num_envs
@@ -164,6 +172,8 @@ def main() -> None:
                     expected_task="reach",
                     expected_robot_key=runtime_config.robot.key,
                     expected_runtime_env=expected_env,
+                    runtime_env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
+                    task_validator=validate_reach_checkpoint_contract,
                 )
                 policy = sb3_inference_policy(model, device=gs.device, vec_normalize=vec_stats, deterministic=True)
 

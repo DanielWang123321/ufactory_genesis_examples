@@ -6,7 +6,8 @@ import math
 from typing import Any
 
 import torch
-from ufactory.training.pick_place_config import (
+
+from .config import (
     CUBE_REST_Z,
     CUBE_SIZE,
     SAFE_LIFT_Z,
@@ -15,10 +16,10 @@ from ufactory.training.pick_place_config import (
     TARGET_X,
     TARGET_Y,
 )
-from ufactory.training.pick_place_config import (
+from .config import (
     SPAWN_XY_LOWER as SPAWN_XY_LOWER,
 )
-from ufactory.training.pick_place_config import (
+from .config import (
     SPAWN_XY_UPPER as SPAWN_XY_UPPER,
 )
 
@@ -33,6 +34,11 @@ SUPPORT_FORCE_N = 0.05
 RELEASE_MAX_HEIGHT_M = 0.003
 PRESS_LIMIT_M = 0.001
 PLACE_CLEARANCE_M = 0.002
+
+
+def action_penalty(joint_vel: torch.Tensor) -> torch.Tensor:
+    """-sum(qd^2); penalizes fast joints. -> (N,)."""
+    return -torch.sum(joint_vel**2, dim=-1)
 
 
 def cube_clearance(pos: torch.Tensor, quat: torch.Tensor) -> torch.Tensor:

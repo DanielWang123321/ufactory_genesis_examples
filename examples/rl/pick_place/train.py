@@ -29,12 +29,9 @@ import ufactory
 from ufactory.robots.paths import robot_urdf
 from ufactory.simulation.compat import require_genesis_runtime
 from ufactory.training import (
-    PICK_PLACE_RL_ROBOTS,
-    build_pick_place_task_configs,
     build_sb3_train_config,
     build_train_config,
     detect_checkpoint_framework,
-    load_pick_place_rl_runtime_config,
     load_training_config,
     load_training_recipe,
     validate_and_load_rsl_checkpoint,
@@ -43,9 +40,18 @@ from ufactory.training import (
     write_run_provenance,
     write_training_config,
 )
-from ufactory.training.pick_place_config import PICK_PLACE_ACTION_CONTRACT, PICK_PLACE_ROBOT, PICK_PLACE_URDF
 from ufactory.training.runtime import prepare_log_dir
 
+from .config import (
+    PICK_PLACE_ACTION_CONTRACT,
+    PICK_PLACE_RL_ROBOTS,
+    PICK_PLACE_ROBOT,
+    PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
+    PICK_PLACE_URDF,
+    build_pick_place_task_configs,
+    load_pick_place_rl_runtime_config,
+    validate_pick_place_checkpoint_contract,
+)
 from .env import XArm6PickPlaceEnv
 from .evaluate import acceptance_passed, checkpoint_score, evaluate, save_results
 
@@ -117,6 +123,7 @@ def _provenance_sources(ufactory_pkg_root: Path) -> list[Path]:
         Path(__file__).with_name("runtime.py"),
         Path(__file__).with_name("evaluate.py"),
         Path(__file__).with_name("recipe.yaml"),
+        Path(__file__).with_name("config.py"),
         ufactory_pkg_root / "simulation/__init__.py",
         ufactory_pkg_root / "simulation/compat.py",
         ufactory_pkg_root / "simulation/contact_sensors.py",
@@ -126,7 +133,6 @@ def _provenance_sources(ufactory_pkg_root: Path) -> list[Path]:
         ufactory_pkg_root / "simulation/joint_servo.py",
         ufactory_pkg_root / "simulation/physics.py",
         ufactory_pkg_root / "control/dynamics_chain.py",
-        ufactory_pkg_root / "training/logic/__init__.py",
         ufactory_pkg_root / "training/artifacts.py",
         ufactory_pkg_root / "training/env_protocol.py",
         ufactory_pkg_root / "training/wrappers.py",
@@ -134,9 +140,8 @@ def _provenance_sources(ufactory_pkg_root: Path) -> list[Path]:
         ufactory_pkg_root / "training/sb3.py",
         ufactory_pkg_root / "training/runner.py",
         ufactory_pkg_root / "training/runtime.py",
+        ufactory_pkg_root / "training/train_config.py",
         Path(robot_urdf(PICK_PLACE_ROBOT, PICK_PLACE_URDF)),
-        ufactory_pkg_root / "training/tasks.py",
-        ufactory_pkg_root / "training/pick_place_config.py",
     ]
 
 
@@ -257,6 +262,8 @@ def main() -> None:
                 expected_robot_key=runtime_config.robot.key,
                 expected_runtime_config_sha256=runtime_config.sha256,
                 expected_runtime_env=env_cfg,
+                runtime_env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
+                task_validator=validate_pick_place_checkpoint_contract,
             )
         else:
             resume_config, resume_manifest = validate_checkpoint_artifacts(
@@ -267,6 +274,8 @@ def main() -> None:
                 expected_runtime_config_sha256=runtime_config.sha256,
                 expected_runtime_env=env_cfg,
                 expected_framework="sb3",
+                runtime_env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
+                task_validator=validate_pick_place_checkpoint_contract,
             )
             resume_algo = (
                 (resume_manifest.algorithm or str(resume_config["train"].get("algorithm", "PPO"))).strip().upper()
@@ -404,6 +413,8 @@ def main() -> None:
                     expected_robot_key=runtime_config.robot.key,
                     expected_runtime_config_sha256=runtime_config.sha256,
                     expected_runtime_env=env_cfg,
+                    runtime_env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
+                    task_validator=validate_pick_place_checkpoint_contract,
                 )
                 if vec_norm is not None and vec_stats is not None:
                     apply_vec_normalize_stats(vec_norm, vec_stats)

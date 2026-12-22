@@ -31,8 +31,11 @@ from ufactory.simulation.g2_adapter import apply_batch_control, configure_g2_dri
 from ufactory.simulation.g2_controller import G2Controller
 from ufactory.simulation.g2_model import G2Model
 from ufactory.training.env_protocol import TERMINAL_OBS_ENV_IDS_KEY, TERMINAL_OBSERVATIONS_KEY
-from ufactory.training.logic.common import action_penalty as _quadratic_penalty
-from ufactory.training.pick_place_config import (
+from ufactory.visualization import start_deferred_viewer
+from ufactory.visualization.glb import glb_pbr_surfaces, glb_view_surface
+from ufactory.visualization.robot_viewer import setup_arm_pd
+
+from .config import (
     HOME_EE_POS,
     PICK_PLACE_ACTION_CONTRACT,
     PICK_PLACE_CONTROL,
@@ -49,10 +52,6 @@ from ufactory.training.pick_place_config import (
     TOUCHDOWN_REF_MARGIN_Z,
     validate_pick_place_contact_force_sensor_config,
 )
-from ufactory.visualization import start_deferred_viewer
-from ufactory.visualization.glb import glb_pbr_surfaces, glb_view_surface
-from ufactory.visualization.robot_viewer import setup_arm_pd
-
 from .metrics import (
     CUBE_REST_Z,
     CUBE_SIZE,
@@ -73,6 +72,9 @@ from .metrics import (
     PickPlaceMetrics,
     cube_clearance,
     grasp_distance,
+)
+from .metrics import (
+    action_penalty as _quadratic_penalty,
 )
 
 ENV_VERSION = PICK_PLACE_ENV_VERSION

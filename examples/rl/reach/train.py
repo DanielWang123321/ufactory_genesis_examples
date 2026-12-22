@@ -31,8 +31,6 @@ import ufactory
 from ufactory.config import discover_asset_store, load_runtime_config
 from ufactory.simulation.compat import require_genesis_runtime
 from ufactory.training import (
-    REACH_RL_ROBOTS,
-    build_reach_task_configs,
     build_sb3_train_config,
     build_train_config,
     detect_checkpoint_framework,
@@ -46,6 +44,12 @@ from ufactory.training import (
 )
 from ufactory.training.runtime import prepare_log_dir
 
+from .config import (
+    REACH_RL_ROBOTS,
+    REACH_RUNTIME_ENV_CONTRACT_KEYS,
+    build_reach_task_configs,
+    validate_reach_checkpoint_contract,
+)
 from .env import ReachEnv
 
 EXECUTOR_ACTION_CONTRACT = "normalized_joint_position_delta"
@@ -161,6 +165,8 @@ def main() -> None:
                 expected_task="reach",
                 expected_robot_key=runtime_config.robot.key,
                 expected_runtime_env=env_cfg,
+                runtime_env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
+                task_validator=validate_reach_checkpoint_contract,
             )
         else:
             resume_config, resume_manifest = validate_checkpoint_artifacts(
@@ -170,6 +176,8 @@ def main() -> None:
                 expected_robot_key=runtime_config.robot.key,
                 expected_runtime_env=env_cfg,
                 expected_framework="sb3",
+                runtime_env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
+                task_validator=validate_reach_checkpoint_contract,
             )
             resume_algo = (
                 (resume_manifest.algorithm or str(resume_config["train"].get("algorithm", "PPO"))).strip().upper()
@@ -209,10 +217,9 @@ def main() -> None:
         Path(__file__).with_name("env.py"),
         Path(__file__).with_name("runtime.py"),
         args.recipe,
-        ufactory_pkg_root / "training/logic/__init__.py",
-        ufactory_pkg_root / "training/logic/common.py",
-        ufactory_pkg_root / "training/logic/reach.py",
-        ufactory_pkg_root / "training/tasks.py",
+        Path(__file__).with_name("config.py"),
+        Path(__file__).with_name("evaluation.py"),
+        Path(__file__).with_name("logic.py"),
         ufactory_pkg_root / "training/artifacts.py",
         ufactory_pkg_root / "training/env_protocol.py",
         ufactory_pkg_root / "training/wrappers.py",
@@ -220,8 +227,7 @@ def main() -> None:
         ufactory_pkg_root / "training/sb3.py",
         ufactory_pkg_root / "training/runner.py",
         ufactory_pkg_root / "training/runtime.py",
-        ufactory_pkg_root / "training/reach_evaluation.py",
-        ufactory_pkg_root / "training/reach_config.py",
+        ufactory_pkg_root / "training/train_config.py",
         ufactory_pkg_root / "config/loader.py",
         Path(__file__).with_name("evaluate.py"),
         Path(robot_cfg["urdf_path"]),
@@ -349,6 +355,8 @@ def main() -> None:
                         expected_task="reach",
                         expected_robot_key=runtime_config.robot.key,
                         expected_runtime_env=env_cfg,
+                        runtime_env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
+                        task_validator=validate_reach_checkpoint_contract,
                     )
                     if vec_norm is not None and vec_stats is not None:
                         apply_vec_normalize_stats(vec_norm, vec_stats)

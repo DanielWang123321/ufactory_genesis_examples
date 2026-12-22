@@ -15,7 +15,12 @@ from ufactory.training import (
     write_checkpoint_manifest,
     write_training_config,
 )
-from ufactory.training.pick_place_config import PICK_PLACE_ACTION_CONTRACT
+
+from examples.rl.pick_place.config import (
+    PICK_PLACE_ACTION_CONTRACT,
+    PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
+    validate_pick_place_checkpoint_contract,
+)
 
 
 def controller(monkeypatch):
@@ -362,6 +367,8 @@ def test_old_phase_checkpoint_requires_retraining(tmp_path):
                 config,
                 expected_task="pick_place",
                 expected_runtime_env={"env_version": 5},
+                runtime_env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
+                task_validator=validate_pick_place_checkpoint_contract,
             )
 
 
@@ -389,7 +396,14 @@ def test_v3_control_contract_is_validated(tmp_path, field, value):
     expected = deepcopy(env)
     expected[field] = value
     with pytest.raises(ArtifactError, match="runtime config body"):
-        validate_checkpoint_artifacts(checkpoint, config, expected_task="pick_place", expected_runtime_env=expected)
+        validate_checkpoint_artifacts(
+            checkpoint,
+            config,
+            expected_task="pick_place",
+            expected_runtime_env=expected,
+            runtime_env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
+            task_validator=validate_pick_place_checkpoint_contract,
+        )
 
 
 def test_v3_manifest_rejects_wrong_executor(tmp_path):
@@ -402,11 +416,18 @@ def test_v3_manifest_rejects_wrong_executor(tmp_path):
     }
     checkpoint, config = artifact(tmp_path, env, "guarded")
     with pytest.raises(ArtifactError, match="action contract"):
-        validate_checkpoint_artifacts(checkpoint, config)
+        validate_checkpoint_artifacts(
+            checkpoint,
+            config,
+            expected_task="pick_place",
+            task_validator=validate_pick_place_checkpoint_contract,
+        )
 
 
 def test_v3_checkpoint_loads_when_contract_matches(tmp_path):
-    from ufactory.training import build_pick_place_task_configs, validate_and_load_rsl_checkpoint
+    from ufactory.training import validate_and_load_rsl_checkpoint
+
+    from examples.rl.pick_place.config import build_pick_place_task_configs
 
     recipe = Path(__file__).resolve().parents[3] / "examples/rl/pick_place/recipe.yaml"
     expected, _, _ = build_pick_place_task_configs("xarm6", recipe_path=recipe)
@@ -421,6 +442,8 @@ def test_v3_checkpoint_loads_when_contract_matches(tmp_path):
         expected_task="pick_place",
         expected_runtime_env=expected,
         expected_runtime_config_sha256=expected["runtime_config_sha256"],
+        runtime_env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
+        task_validator=validate_pick_place_checkpoint_contract,
     )
     assert state == {"actor_state_dict": {}, "critic_state_dict": {}}
     assert saved["env"] == expected
@@ -724,7 +747,7 @@ def test_c10_gpu_flange_limits_and_finite_horizon_timeout() -> None:
     import textwrap
 
     pytest.importorskip("genesis")
-    from ufactory.training.pick_place_config import PRE_LIFT_PAD_FLOOR_Z, TOUCHDOWN_REF_MARGIN_Z
+    from examples.rl.pick_place.config import PRE_LIFT_PAD_FLOOR_Z, TOUCHDOWN_REF_MARGIN_Z
 
     project_root = Path(__file__).resolve().parents[3]
     script = textwrap.dedent(
@@ -734,11 +757,11 @@ def test_c10_gpu_flange_limits_and_finite_horizon_timeout() -> None:
         import genesis as gs
         import torch
 
+        from examples.rl.pick_place.config import build_pick_place_task_configs
         from examples.rl.pick_place.env import XArm6PickPlaceEnv
         from examples.rl.pick_place.runtime import DEFAULT_RECIPE, configure_runtime
         from ufactory.simulation.compat import require_genesis_runtime
         from ufactory.simulation.g2_adapter import pad_centers
-        from ufactory.training import build_pick_place_task_configs
 
         configure_runtime()
         env_cfg, reward_cfg, robot_cfg = build_pick_place_task_configs("xarm6", recipe_path=DEFAULT_RECIPE)
@@ -798,11 +821,11 @@ def test_pick_place_direct_table_contact_sensor_criteria_gpu() -> None:
         import genesis as gs
         import torch
 
+        from examples.rl.pick_place.config import build_pick_place_task_configs
         from examples.rl.pick_place.env import XArm6PickPlaceEnv
         from examples.rl.pick_place.runtime import DEFAULT_RECIPE, configure_runtime
         from ufactory.simulation import contact_sensor_filter_link_ids
         from ufactory.simulation.compat import require_genesis_runtime
-        from ufactory.training import build_pick_place_task_configs
 
         configure_runtime()
         env_cfg, reward_cfg, robot_cfg = build_pick_place_task_configs("xarm6", recipe_path=DEFAULT_RECIPE)
@@ -1222,7 +1245,6 @@ def test_pick_place_sb3_config_checkpoint_and_inference(tmp_path: Path, monkeypa
     from ufactory.training import (
         TERMINAL_OBS_ENV_IDS_KEY,
         TERMINAL_OBSERVATIONS_KEY,
-        build_pick_place_task_configs,
         build_sb3_train_config,
         detect_checkpoint_framework,
     )
@@ -1233,6 +1255,8 @@ def test_pick_place_sb3_config_checkpoint_and_inference(tmp_path: Path, monkeypa
         sb3_inference_policy,
         validate_and_load_sb3_checkpoint,
     )
+
+    from examples.rl.pick_place.config import build_pick_place_task_configs
 
     class _MiniPickPlaceEnv:
         num_envs = 2
@@ -1306,6 +1330,8 @@ def test_pick_place_sb3_config_checkpoint_and_inference(tmp_path: Path, monkeypa
         expected_robot_key="xarm6_1305",
         expected_runtime_config_sha256=expected_env["runtime_config_sha256"],
         expected_runtime_env=expected_env,
+        runtime_env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
+        task_validator=validate_pick_place_checkpoint_contract,
     )
     assert manifest.framework == "sb3"
     policy = sb3_inference_policy(restored_model, device="cpu", vec_normalize=vec_stats, deterministic=True)
@@ -1328,6 +1354,8 @@ def test_pick_place_sb3_config_checkpoint_and_inference(tmp_path: Path, monkeypa
             expected_robot_key="xarm6_1305",
             expected_runtime_config_sha256=expected_env["runtime_config_sha256"],
             expected_runtime_env=tampered_env,
+            runtime_env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
+            task_validator=validate_pick_place_checkpoint_contract,
         )
 
 
@@ -1337,8 +1365,8 @@ def test_rl_batch_control_and_independent_reset() -> None:
     import torch
     from ufactory.config import load_runtime_config
     from ufactory.simulation import GenesisRuntimeManager
-    from ufactory.training.tasks import build_pick_place_task_configs
 
+    from examples.rl.pick_place.config import build_pick_place_task_configs
     from examples.rl.pick_place.env import XArm6PickPlaceEnv
 
     num_envs = 4

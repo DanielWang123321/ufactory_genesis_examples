@@ -31,15 +31,20 @@ import torch
 from ufactory.robots.paths import robot_urdf
 from ufactory.simulation.compat import require_genesis_runtime
 from ufactory.training import (
-    PICK_PLACE_RL_ROBOTS,
-    build_pick_place_task_configs,
     detect_checkpoint_framework,
-    load_pick_place_rl_runtime_config,
     validate_and_load_rsl_checkpoint,
     validate_checkpoint_artifacts,
 )
-from ufactory.training.pick_place_config import PICK_PLACE_ROBOT, PICK_PLACE_URDF
 
+from .config import (
+    PICK_PLACE_RL_ROBOTS,
+    PICK_PLACE_ROBOT,
+    PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
+    PICK_PLACE_URDF,
+    build_pick_place_task_configs,
+    load_pick_place_rl_runtime_config,
+    validate_pick_place_checkpoint_contract,
+)
 from .env import SUBSTEPS, XArm6PickPlaceEnv
 from .expert import PickPlaceExpert
 from .metrics import SPAWN_XY_LOWER, SPAWN_XY_UPPER
@@ -248,6 +253,8 @@ def main() -> None:
                 expected_robot_key=runtime_config.robot.key,
                 expected_runtime_config_sha256=runtime_config.sha256,
                 expected_runtime_env=expected_env,
+                runtime_env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
+                task_validator=validate_pick_place_checkpoint_contract,
             )
         else:
             require_sb3_runtime()
@@ -259,6 +266,8 @@ def main() -> None:
                 expected_runtime_config_sha256=runtime_config.sha256,
                 expected_runtime_env=expected_env,
                 expected_framework="sb3",
+                runtime_env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
+                task_validator=validate_pick_place_checkpoint_contract,
             )
         env_cfg = deepcopy(artifact["env"])
         reward_cfg = deepcopy(artifact["reward"])
@@ -330,6 +339,8 @@ def main() -> None:
             expected_robot_key=runtime_config.robot.key,
             expected_runtime_config_sha256=runtime_config.sha256,
             expected_runtime_env=expected_env,
+            runtime_env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
+            task_validator=validate_pick_place_checkpoint_contract,
         )
         policy = sb3_inference_policy(model, device=gs.device, vec_normalize=vec_stats, deterministic=True)
 

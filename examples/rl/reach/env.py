@@ -27,8 +27,9 @@ from ufactory.dynamics.poses import parse_joint_limits
 from ufactory.robots.runtime import get_robot_runtime_profile
 from ufactory.simulation import JointServoDrive, make_rigid_options, step_batched_arm_firmware_subticks
 from ufactory.training.env_protocol import TERMINAL_OBS_ENV_IDS_KEY, TERMINAL_OBSERVATIONS_KEY
-from ufactory.training.logic import action_penalty, reach_action_delta_torch, reach_observation, reward_reach_position
-from ufactory.training.reach_config import REACH_ENV_VERSION, REACH_SUCCESS_DISTANCE_M
+
+from .config import REACH_ENV_VERSION, REACH_SUCCESS_DISTANCE_M
+from .logic import action_penalty, reach_action_delta_torch, reach_observation, reward_reach_position
 
 
 class ReachEnv:
