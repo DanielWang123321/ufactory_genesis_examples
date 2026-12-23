@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import ufactory
-from ufactory.config import discover_asset_store, load_runtime_config
+from ufactory.config import discover_asset_store, load_runtime_config, resolve_runtime_config_sources
 from ufactory.training import build_sb3_train_config, load_training_recipe
 
 from .config import REACH_RL_ROBOTS, build_reach_task_configs
@@ -165,9 +165,7 @@ def record_source_hashes(output: Path, args: argparse.Namespace) -> None:
         if optional.is_file():
             sources.append(optional)
     sources += list((ufactory_pkg_root / "training").glob("*.py"))
-    sources += [asset_store.require(source) for source in runtime.sources]
-    if args.runtime_config is not None:
-        sources.append(args.runtime_config)
+    sources += list(resolve_runtime_config_sources(runtime, asset_store))
 
     def _key(path: Path) -> str:
         resolved = path.resolve()

@@ -27,6 +27,7 @@ from ufactory.hardware.xarm import (
     MODE_POSITION,
     REPORT_STATE_STOPPING,
     assert_no_controller_error,
+    disable_modbus_baud_autocheck,
     prepare_arm_for_motion,
     verify_controller_robot,
 )
@@ -73,6 +74,8 @@ from examples.rl.sim2real_pick_place.box_geometry import (
 from examples.rl.sim2real_pick_place.perception import CubeDetection, CubePerceptionConfig, TabletopCubePerceptor
 
 FloatArray = NDArray[np.float64]
+
+EMPTY_SPAWN_REASONS: frozenset[str] = frozenset({"no red cube candidate found", "no red cube in spawn ROI"})
 
 
 @dataclass(frozen=True)
@@ -308,8 +311,9 @@ def plan_pick_place_trial(
     )
 
 
-def _read_g2_status(arm: Any, *, check_baud: bool) -> tuple[int, int]:
+def _read_g2_status(arm: Any, *, check_baud: bool = False) -> tuple[int, int]:
     if not check_baud:
+        disable_modbus_baud_autocheck(arm)
         inner = getattr(arm, "_arm", None)
         inner_fn = getattr(inner, "get_gripper_status", None)
         if callable(inner_fn):
@@ -320,6 +324,7 @@ def _read_g2_status(arm: Any, *, check_baud: bool) -> tuple[int, int]:
 
 
 def _check_arm_and_g2_readonly(arm: Any, expected_sn: str | None) -> dict[str, Any]:
+    disable_modbus_baud_autocheck(arm)
     verify_controller_robot(arm, "xarm6_1305")
     sn_code, sn = arm.get_robot_sn()
     if int(sn_code) != 0:
@@ -327,17 +332,22 @@ def _check_arm_and_g2_readonly(arm: Any, expected_sn: str | None) -> dict[str, A
     if expected_sn and str(sn) != expected_sn:
         raise RuntimeError(f"Expected SN {expected_sn}, got ({sn_code}, {sn})")
     assert_no_controller_error(arm)
-    g_err_code, g_err = arm.get_gripper_err_code()
+    g_err_code, g_err = arm.get_gripper_err_code(check_baud=False)
     if int(g_err_code) != 0 or int(g_err) != 0:
         raise RuntimeError(f"Gripper G2 error: code={g_err_code}, err={g_err}; recover manually")
     js_code, js = arm.get_joint_states(is_radian=True, num=3)
     if int(js_code) != 0:
         raise RuntimeError(f"get_joint_states failed: {js_code}")
-    g_code, g_pos = arm.get_gripper_g2_position()
+    g_code, g_pos = arm.get_gripper_g2_position(check_baud=False)
     if int(g_code) != 0:
         raise RuntimeError(f"get_gripper_g2_position failed: {g_code}")
     tcp_offset = read_tcp_offset(arm)
-    gs_code, g_status = _read_g2_status(arm, check_baud=True)
+    gs_code, g_status = _read_g2_status(arm, check_baud=False)
+    if int(gs_code) != 0:
+        raise RuntimeError(
+            f"get_gripper_status failed with check_baud=False: code={gs_code}; "
+            "verify G2 RS485 baudrate manually without automatic switching"
+        )
     return {
         "sn": str(sn),
         "version": str(arm.version),
@@ -350,7 +360,7 @@ def _check_arm_and_g2_readonly(arm: Any, expected_sn: str | None) -> dict[str, A
         "collision_sensitivity": getattr(arm, "collision_sensitivity", None),
         "q_rad": [float(v) for v in js[0][:6]],
         "g2_pos_mm": int(g_pos),
-        "g2_status": int(g_status) if int(gs_code) == 0 else None,
+        "g2_status": int(g_status),
         "g2_supports_status": bool(getattr(getattr(arm, "_arm", None), "gripper_is_support_status", False)),
     }
 
@@ -577,19 +587,36 @@ def _save_frame(path: Path, rgb: NDArray[np.uint8], depth_m: NDArray[np.float32]
         cv2.imwrite(str(path.with_suffix(".png")), cv2.cvtColor(img, cv2.COLOR_RGB2BGR))
 
 
-def run(args: argparse.Namespace) -> None:
+def validate_cli_args(args: argparse.Namespace) -> None:
+    """Validate CLI flags before loading models or opening hardware connections."""
     if args.mode in ("air-test", "live") and not args.confirm_motion:
         raise SystemExit(f"Refusing --mode {args.mode} without explicit --confirm-motion")
+    if args.apply_controller_params:
+        if args.mode == "dry-run":
+            raise SystemExit("Refusing --apply-controller-params in read-only --mode dry-run")
+        if not args.confirm_motion:
+            raise SystemExit("Refusing --apply-controller-params without --confirm-motion")
+        if not args.expected_sn:
+            raise SystemExit("Refusing --apply-controller-params without --expected-sn")
     if not args.ip:
         raise SystemExit("--ip is required to connect to a real robot")
     if args.mode in ("air-test", "live") and not args.expected_sn:
         raise SystemExit("--expected-sn is required for air-test and live modes")
+
+
+def run(args: argparse.Namespace) -> None:
+    validate_cli_args(args)
 
     run_dir = args.out_dir / time.strftime("%Y%m%d_%H%M%S")
     run_dir.mkdir(parents=True, exist_ok=True)
 
     box_spec = BoxTaskSpec.from_packaging_yaml()
     urdf_path = compose_calibrated_urdf(args.expected_sn, kinematics_yaml=args.kinematics_yaml)
+    model_info = {
+        "urdf_path": str(urdf_path),
+        "kinematics_calibrated": args.kinematics_yaml is not None,
+        "kinematics_yaml": None if args.kinematics_yaml is None else str(Path(args.kinematics_yaml).resolve()),
+    }
     if args.calib is not None:
         calib = load_camera_calibration(args.calib)
         assert calib.t_flange_optical_cv is not None
@@ -602,23 +629,23 @@ def run(args: argparse.Namespace) -> None:
 
     from xarm.wrapper import XArmAPI
 
-    arm = XArmAPI(args.ip, do_not_open=False, is_radian=True)
+    arm = XArmAPI(args.ip, do_not_open=False, is_radian=True, baud_checkset=False)
     try:
+        disable_modbus_baud_autocheck(arm)
         time.sleep(0.3)
         status_before = _check_arm_and_g2_readonly(arm, args.expected_sn)
         tcp_offset_mm_rad = np.asarray(status_before["tcp_offset"], dtype=np.float64)
         q_start = np.asarray(status_before["q_rad"], dtype=np.float64)
         print(f"[PRECHECK] SN={status_before['sn']} state={status_before['state']} err={status_before['error_code']}")
         print(
-            f"[PRECHECK] tcp_load={status_before['tcp_load']} col_sens={status_before['collision_sensitivity']} "
+            f"[PRECHECK] urdf={urdf_path.name} calibrated={model_info['kinematics_calibrated']} "
+            f"tcp_load={status_before['tcp_load']} col_sens={status_before['collision_sensitivity']} "
             f"g2={status_before['g2_pos_mm']}mm status={status_before['g2_status']} "
             f"support_status={status_before['g2_supports_status']}"
         )
 
         status_after_params: dict[str, Any] | None = None
         if args.apply_controller_params:
-            if not args.confirm_motion:
-                raise SystemExit("Refusing --apply-controller-params without --confirm-motion")
             print(
                 f"[PARAMS] Updating tcp_load -> {COMBINED_TOOL_LOAD_KG} kg {list(COMBINED_TOOL_COM_MM)}, "
                 f"collision_sensitivity -> {args.collision_sensitivity}"
@@ -652,6 +679,7 @@ def run(args: argparse.Namespace) -> None:
             metrics = _summarize_trials(results)
             summary_obj: dict[str, Any] = {
                 "mode": args.mode,
+                "model": model_info,
                 "motion": motion_cfg,
                 "status_before": status_before,
                 "status_after_params": status_after_params,
@@ -668,11 +696,13 @@ def run(args: argparse.Namespace) -> None:
                 cam.read_frame(align_to_color=True)
             if args.mode in ("air-test", "live"):
                 prepare_arm_for_motion(arm, mode=MODE_POSITION, dof=6)
-                g_prep = int(arm.set_gripper_enable(True))
+                g_prep = int(arm.set_gripper_enable(True, check_baud=False))
                 if g_prep != 0:
                     raise RuntimeError(f"set_gripper_enable failed: {g_prep}")
-                arm.set_gripper_mode(0)
-                gs_code, _ = _read_g2_status(arm, check_baud=True)
+                g_mode = int(arm.set_gripper_mode(0, check_baud=False))
+                if g_mode != 0:
+                    raise RuntimeError(f"set_gripper_mode failed: {g_mode}")
+                gs_code, _ = _read_g2_status(arm, check_baud=False)
                 if int(gs_code) != 0:
                     raise RuntimeError(f"get_gripper_status failed: code={gs_code}")
                 if not bool(getattr(getattr(arm, "_arm", None), "gripper_is_support_status", False)):
@@ -911,14 +941,21 @@ def run(args: argparse.Namespace) -> None:
                         cam, t_post_cam, warmup=3, samples=3
                     )
                     _save_frame(run_dir / f"trial_{trial_idx:02d}_post.npz", post_rgb, post_depth, post_det)
-                    in_spawn = (
-                        post_det.valid
-                        and post_det.cube_center_base_m is not None
-                        and SPAWN_X_RANGE_M[0] <= post_det.cube_center_base_m[0] <= SPAWN_X_RANGE_M[1]
-                        and SPAWN_Y_RANGE_M[0] <= post_det.cube_center_base_m[1] <= SPAWN_Y_RANGE_M[1]
-                    )
+                    if not post_det.valid or post_det.cube_center_base_m is None:
+                        if post_det.reason in EMPTY_SPAWN_REASONS:
+                            cleared_post, post_clear_reason = True, "empty"
+                        else:
+                            cleared_post, post_clear_reason = False, f"indeterminate:{post_det.reason}"
+                    else:
+                        in_spawn = (
+                            SPAWN_X_RANGE_M[0] <= post_det.cube_center_base_m[0] <= SPAWN_X_RANGE_M[1]
+                            and SPAWN_Y_RANGE_M[0] <= post_det.cube_center_base_m[1] <= SPAWN_Y_RANGE_M[1]
+                        )
+                        cleared_post = not in_spawn
+                        post_clear_reason = "cube_outside_spawn" if cleared_post else "cube_in_spawn"
                     rec["post_detection"] = post_det.to_summary_dict()
-                    rec["spawn_zone_cleared"] = not in_spawn
+                    rec["spawn_zone_cleared"] = cleared_post
+                    rec["post_clear_reason"] = post_clear_reason
                     rec["post_verify_s"] = round(time.perf_counter() - t_post0, 2)
                 else:
                     rec["post_verify_s"] = 0.0

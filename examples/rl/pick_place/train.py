@@ -312,6 +312,7 @@ def main() -> None:
         log_dir / "provenance.json",
         training_config=training_config,
         source_paths=_provenance_sources(ufactory_pkg_root),
+        runtime_env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
     )
 
     require_genesis_runtime(gs)
@@ -354,11 +355,7 @@ def main() -> None:
             _install_fixed_learning_rate_guard(runner, runner_cfg)
 
             if resume_state is not None:
-                runner.alg.load(resume_state, None, strict=True)
-                runner.current_learning_iteration = int(resume_state.get("iter", 0)) + 1
-                infos = resume_state.get("infos") or {}
-                if "ufactory_env_state" in infos:
-                    env.load_training_state_dict(infos["ufactory_env_state"])
+                runner.restore_training_state(resume_state, env=env, strict=True)
 
             def _current_policy() -> Any:
                 actor = runner.get_inference_policy(device=gs.device)
@@ -524,7 +521,7 @@ def main() -> None:
         while remaining > 0:
             count = min(args.eval_interval, remaining)
             if framework == "rsl_rl":
-                runner.learn(num_learning_iterations=count, init_at_random_ep_len=False)
+                runner.learn_segment(num_learning_iterations=count, init_at_random_ep_len=False)
             else:
                 chunk_timesteps = int(count) * int(num_envs) * int(train_cfg["n_steps"])
                 model.learn(
@@ -540,8 +537,6 @@ def main() -> None:
                 validate(f"{eval_tag}_{completed}")
             if early_stop_evaluations and passing_evaluations >= early_stop_evaluations:
                 break
-            if framework == "rsl_rl" and remaining > 0:
-                runner.current_learning_iteration += 1
 
         if framework == "rsl_rl":
             final_ckpt = log_dir / "model_final.pt"

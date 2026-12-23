@@ -42,7 +42,14 @@ CKPT_1200 = REPO_ROOT / "outputs/rl/model_1200.pt"
 
 
 def test_runner_and_audit_no_examples_or_fault_clear_calls() -> None:
-    targets = [ROOT / "rl_runner.py", ROOT / "rl/audit_policy.py"]
+    targets = [
+        ROOT / "rl_runner.py",
+        ROOT / "deterministic_pick_place.py",
+        ROOT / "box_geometry.py",
+        ROOT / "rl/checkpoint.py",
+        ROOT / "rl/evaluate.py",
+        ROOT / "rl/audit_policy.py",
+    ]
     violations: list[str] = []
     forbidden_attrs = {"clean_" + "error", "clean_" + "warn"}
     for path in targets:
@@ -50,6 +57,8 @@ def test_runner_and_audit_no_examples_or_fault_clear_calls() -> None:
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
+                    if alias.name == "scipy" or alias.name.startswith("scipy."):
+                        violations.append(f"{path.name}:{node.lineno}: forbidden scipy import {alias.name}")
                     if (
                         alias.name == "dev"
                         or alias.name.startswith("dev.")
@@ -63,18 +72,31 @@ def test_runner_and_audit_no_examples_or_fault_clear_calls() -> None:
                         violations.append(f"{path.name}:{node.lineno}: import {alias.name}")
             elif isinstance(node, ast.ImportFrom):
                 mod = node.module or ""
+                if mod == "scipy" or mod.startswith("scipy."):
+                    violations.append(f"{path.name}:{node.lineno}: forbidden scipy from-import {mod}")
                 if mod == "dev" or mod.startswith("dev.") or mod.startswith("genesis") and path.name == "rl_runner.py":
                     violations.append(f"{path.name}:{node.lineno}: from {mod}")
                 elif mod.startswith("examples") and not mod.startswith("examples.rl.sim2real_pick_place"):
                     violations.append(f"{path.name}:{node.lineno}: from {mod}")
             elif isinstance(node, ast.Attribute) and node.attr in forbidden_attrs:
                 violations.append(f"{path.name}:{node.lineno}: forbidden attr {node.attr}")
+            elif isinstance(node, ast.Call):
+                for kw in node.keywords:
+                    if kw.arg == "weights_only" and isinstance(kw.value, ast.Constant) and kw.value.value is False:
+                        violations.append(f"{path.name}:{node.lineno}: forbidden weights_only=False")
+                if (
+                    isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "load"
+                    and isinstance(node.func.value, ast.Name)
+                    and node.func.value.id == "runner"
+                ):
+                    violations.append(f"{path.name}:{node.lineno}: forbidden runner.load() bypasses weights_only=True")
     assert not violations, "Violations:\n" + "\n".join(violations)
 
 
 def test_load_actor_only_matches_rsl_rl_runner() -> None:
-    if not CKPT_1200.is_file():
-        pytest.skip("model_1200.pt not present")
+    if not CKPT_1200.is_file() or not CKPT_1200.with_suffix(".checkpoint_manifest.json").is_file():
+        pytest.skip("verified model_1200.pt with manifest not present")
     from rsl_rl.models import MLPModel
 
     actor, cfg = load_actor_only(CKPT_1200, device="cpu")
@@ -83,7 +105,7 @@ def test_load_actor_only_matches_rsl_rl_runner() -> None:
     # Build a second independent reference instance directly from the saved state_dict.
     ref_td = TensorDict({"policy": torch.zeros(1, 33)}, batch_size=[1])
     ref_actor = MLPModel(ref_td, {"actor": ["policy"]}, "actor", output_dim=4, **actor_cfg)
-    payload = torch.load(str(CKPT_1200), map_location="cpu", weights_only=False)
+    payload = torch.load(str(CKPT_1200), map_location="cpu", weights_only=True)
     ref_actor.load_state_dict(payload["actor_state_dict"], strict=True)
     ref_actor.eval()
 
@@ -206,11 +228,16 @@ def test_safety_guard_accept_and_reject() -> None:
 
 
 def test_confirm_motion_required_for_live_and_air_test() -> None:
+    import os
+
+    env = dict(os.environ)
+    env["PYTHONPATH"] = f"{REPO_ROOT}{os.pathsep}{env['PYTHONPATH']}" if env.get("PYTHONPATH") else str(REPO_ROOT)
     for mode in ("air-test", "live"):
         proc = subprocess.run(
             [sys.executable, str(ROOT / "rl_runner.py"), "--mode", mode],
             capture_output=True,
             text=True,
+            env=env,
             check=False,
         )
         assert proc.returncode != 0
@@ -223,13 +250,23 @@ def test_confirm_motion_required_for_live_and_air_test() -> None:
 
 def test_summarize_rl_trials_gate_and_metrics() -> None:
     passed = [
-        {"status": "completed", "ever_over_box": True, "spawn_zone_cleared": True, "motion_cycle_s": 4.0, "steps": 100}
+        {
+            "status": "completed",
+            "ever_over_box": True,
+            "grasp_evidenced": True,
+            "release_evidenced": True,
+            "spawn_zone_cleared": True,
+            "motion_cycle_s": 4.0,
+            "steps": 100,
+        }
         for _ in range(19)
     ]
     failed = [
         {
             "status": "plan_rejected",
             "ever_over_box": False,
+            "grasp_evidenced": False,
+            "release_evidenced": False,
             "spawn_zone_cleared": False,
             "motion_cycle_s": None,
             "steps": 0,
@@ -243,6 +280,23 @@ def test_summarize_rl_trials_gate_and_metrics() -> None:
     assert summary["mean_steps"] == 95.0
     assert summary["gate_20_95"] is True
     assert _summarize_rl_trials(passed[:19])["gate_20_95"] is False
+
+    # Empty-claw trials without grasp/release evidence or with indeterminate clearance must fail.
+    empty_claw = [
+        {
+            "status": "completed",
+            "ever_over_box": True,
+            "grasp_evidenced": False,
+            "release_evidenced": False,
+            "spawn_zone_cleared": True,
+            "motion_cycle_s": 1.0,
+            "steps": 10,
+        }
+        for _ in range(20)
+    ]
+    empty_summary = _summarize_rl_trials(empty_claw)
+    assert empty_summary["passed_trials"] == 0
+    assert empty_summary["gate_20_95"] is False
 
 
 def test_g2_height_gate_block_descent_and_read_currents() -> None:
@@ -371,18 +425,309 @@ def test_four_post_hardware_runner_fixes() -> None:
     assert is_g2_caught_valid(2, 28.0) is True
     assert is_g2_caught_valid(1, 28.0) is False
 
-    # Fix 4: spawn zone clearance distinguishes origin residual vs early placement elsewhere.
+    # Fix 4: spawn zone clearance distinguishes confirmed empty, indeterminate failures, and residual cube.
     pre_xy = (0.34, -0.05)
-    assert is_spawn_zone_cleared(pre_xy, SimpleNamespace(valid=False, cube_center_base_m=None), ever_over_box=True) == (
-        True,
-        "empty",
-    )
     assert is_spawn_zone_cleared(
-        pre_xy, SimpleNamespace(valid=True, cube_center_base_m=(0.35, -0.04, 0.01)), ever_over_box=True
+        pre_xy,
+        SimpleNamespace(valid=False, reason="no red cube candidate found", cube_center_base_m=None),
+        ever_over_box=True,
+    ) == (True, "empty")
+    assert is_spawn_zone_cleared(
+        pre_xy,
+        SimpleNamespace(valid=False, reason="no red cube in spawn ROI", cube_center_base_m=None),
+        ever_over_box=True,
+    ) == (True, "empty")
+    assert is_spawn_zone_cleared(
+        pre_xy,
+        SimpleNamespace(valid=False, reason="insufficient valid cube depths: 3", cube_center_base_m=None),
+        ever_over_box=True,
+    ) == (False, "indeterminate:insufficient valid cube depths: 3")
+    assert is_spawn_zone_cleared(
+        pre_xy, SimpleNamespace(valid=True, reason="ok", cube_center_base_m=(0.35, -0.04, 0.01)), ever_over_box=True
     ) == (False, "cube_still_at_origin")
     assert is_spawn_zone_cleared(
-        pre_xy, SimpleNamespace(valid=True, cube_center_base_m=(0.30, -0.16, 0.01)), ever_over_box=True
+        pre_xy, SimpleNamespace(valid=True, reason="ok", cube_center_base_m=(0.30, -0.16, 0.01)), ever_over_box=True
     ) == (True, "origin_cleared_new_cube_elsewhere")
     assert is_spawn_zone_cleared(
-        pre_xy, SimpleNamespace(valid=True, cube_center_base_m=(0.30, -0.16, 0.01)), ever_over_box=False
+        pre_xy, SimpleNamespace(valid=True, reason="ok", cube_center_base_m=(0.30, -0.16, 0.01)), ever_over_box=False
     ) == (False, "cube_remained_on_desk")
+
+
+def _make_verified_dummy_checkpoint(tmp_path: Path) -> Path:
+    from rsl_rl.models import MLPModel
+
+    from examples.rl.sim2real_pick_place.rl.checkpoint import write_sim2real_checkpoint_manifest
+
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    cfg = {
+        "environment": {
+            "num_obs": 33,
+            "num_actions": 4,
+            "ctrl_dt": 0.04,
+            "z_desk_m": -0.00625,
+            "action_scale_xyz_m": 0.012,
+            "action_scale_gap_m": 0.008,
+            "setpoint_leash_m": 0.030,
+        },
+        "reward": {},
+        "train": {
+            "actor": {
+                "class_name": "MLPModel",
+                "hidden_dims": [16, 16],
+                "activation": "elu",
+                "obs_normalization": True,
+                "distribution_cfg": {"class_name": "GaussianDistribution", "init_std": 0.5},
+            }
+        },
+    }
+    cfg_path = tmp_path / "resolved_config.yaml"
+    cfg_path.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+    actor_cfg = dict(cfg["train"]["actor"])
+    actor_cfg.pop("class_name")
+    actor = MLPModel(
+        TensorDict({"policy": torch.zeros(1, 33)}, batch_size=[1]),
+        {"actor": ["policy"]},
+        "actor",
+        output_dim=4,
+        **actor_cfg,
+    )
+    ckpt_path = tmp_path / "model_test.pt"
+    torch.save({"actor_state_dict": actor.state_dict(), "iter": 1}, ckpt_path)
+    write_sim2real_checkpoint_manifest(ckpt_path, resolved_config_path=cfg_path)
+    return ckpt_path
+
+
+def test_load_actor_only_requires_manifest_and_weights_only(tmp_path: Path, monkeypatch) -> None:
+    ckpt_path = _make_verified_dummy_checkpoint(tmp_path)
+    manifest_path = ckpt_path.with_suffix(".checkpoint_manifest.json")
+
+    real_load = torch.load
+    seen_kwargs: list[dict] = []
+
+    def _recording_load(*args, **kwargs):
+        seen_kwargs.append(dict(kwargs))
+        return real_load(*args, **kwargs)
+
+    monkeypatch.setattr(torch, "load", _recording_load)
+    actor, cfg = load_actor_only(ckpt_path, device="cpu")
+    assert cfg["environment"]["num_obs"] == 33
+    assert seen_kwargs == [{"map_location": "cpu", "weights_only": True}]
+    out = infer_action_deterministic(actor, np.zeros(33, dtype=np.float32), device="cpu")
+    assert out.shape == (4,)
+
+    # Tampered checkpoint must fail BEFORE torch.load is invoked.
+    seen_kwargs.clear()
+    with ckpt_path.open("ab") as fh:
+        fh.write(b"tamper")
+    with pytest.raises(ValueError, match="checkpoint_sha256"):
+        load_actor_only(ckpt_path, device="cpu")
+    assert seen_kwargs == []
+
+    # Missing manifest must be rejected by real-robot loader.
+    manifest_path.unlink()
+    with pytest.raises(FileNotFoundError, match="missing checkpoint manifest"):
+        load_actor_only(ckpt_path, device="cpu")
+    assert seen_kwargs == []
+
+
+@pytest.mark.parametrize("fault_kind", ["poll_joint_states", "servo_angle_j", "g2_cmd"])
+def test_rl_runner_hardware_fault_halts_without_reenable_open_or_retreat(
+    tmp_path: Path, monkeypatch, fault_kind: str
+) -> None:
+    import json
+    import types
+
+    import examples.rl.sim2real_pick_place.rl_runner as runner_mod
+    from examples.rl.sim2real_pick_place.perception import CubeDetection
+
+    ckpt_path = _make_verified_dummy_checkpoint(tmp_path / "ckpt")
+    out_dir = tmp_path / "out"
+    q_home = [0.0, -0.35, -0.95, 0.0, 1.30, 0.0]
+
+    calls: list[tuple[str, object]] = []
+    fault_triggered = False
+
+    class _FakeInner:
+        _baud_checkset = True
+        gripper_is_support_status = True
+
+        def get_gripper_status(self, *, check_baud: bool = True):
+            calls.append(("inner.get_gripper_status", check_baud))
+            assert check_baud is False
+            return 0, 0
+
+    class _FakeArm:
+        def __init__(self, ip: str, do_not_open: bool = False, is_radian: bool = True, baud_checkset: bool = True):
+            calls.append(("init", {"ip": ip, "baud_checkset": baud_checkset}))
+            assert baud_checkset is False
+            self.axis = 6
+            self.device_type = 6
+            self.version = "2.5.0"
+            self.state = 2
+            self.mode = 0
+            self.error_code = 0
+            self.warn_code = 0
+            self.tcp_offset = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+            self.tcp_load = [0.874, [0.0, 0.0, 60.0]]
+            self.collision_sensitivity = 2
+            self.motor_enable_states = [1] * 6
+            self.motor_brake_states = [1] * 6
+            self.currents = [0.1] * 6
+            self._arm = _FakeInner()
+            self._q = list(q_home)
+            self._in_servo_loop = False
+            self.post_fault_actions: list[str] = []
+
+        def set_baud_checkset_enable(self, enable: bool) -> int:
+            calls.append(("set_baud_checkset_enable", enable))
+            self._arm._baud_checkset = enable
+            return 0
+
+        def get_robot_sn(self):
+            return 0, "TEST_SN_001"
+
+        def get_gripper_err_code(self, *, check_baud: bool = True):
+            assert check_baud is False
+            return 0, 0
+
+        def get_joint_states(self, is_radian: bool = True, num: int = 3):
+            nonlocal fault_triggered
+            if self._in_servo_loop and fault_kind == "poll_joint_states":
+                fault_triggered = True
+                return 3, [[0.0] * 7, [0.0] * 7, [0.0] * 7]
+            return 0, [self._q + [0.0], [0.0] * 7, [0.0] * 7]
+
+        def get_gripper_g2_position(self, *, check_baud: bool = True):
+            assert check_baud is False
+            return 0, 84
+
+        def motion_enable(self, enable: bool = True) -> int:
+            if fault_triggered:
+                self.post_fault_actions.append("motion_enable")
+            return 0
+
+        def set_mode(self, mode: int) -> int:
+            if fault_triggered:
+                self.post_fault_actions.append(f"set_mode({mode})")
+            self.mode = mode
+            if mode == 1:
+                self._in_servo_loop = True
+            return 0
+
+        def set_state(self, state: int) -> int:
+            calls.append(("set_state", state))
+            if fault_triggered and state == 0:
+                self.post_fault_actions.append("set_state(0)")
+            self.state = 2 if state == 0 else state
+            return 0
+
+        def get_state(self):
+            return 0, self.state
+
+        def set_servo_angle(self, angle, speed=0.5, is_radian=True, wait=True) -> int:
+            if fault_triggered:
+                self.post_fault_actions.append("set_servo_angle")
+            self._q = [float(v) for v in angle[:6]]
+            return 0
+
+        def set_servo_angle_j(self, angles, is_radian=True) -> int:
+            nonlocal fault_triggered
+            if fault_kind == "servo_angle_j":
+                fault_triggered = True
+                return 9
+            self._q = [float(v) for v in angles[:6]]
+            return 0
+
+        def set_gripper_g2_position(self, pos, speed=100, force=50, wait=False, wait_motion=False, check_baud=True):
+            nonlocal fault_triggered
+            assert check_baud is False
+            if self._in_servo_loop and fault_kind == "g2_cmd":
+                fault_triggered = True
+                return 23
+            if fault_triggered:
+                self.post_fault_actions.append(f"set_gripper_g2_position({pos})")
+            return 0
+
+        def disconnect(self) -> None:
+            calls.append(("disconnect", None))
+
+    arm_holder: list[_FakeArm] = []
+
+    def _arm_factory(*args, **kwargs):
+        inst = _FakeArm(*args, **kwargs)
+        arm_holder.append(inst)
+        return inst
+
+    fake_xarm_pkg = types.ModuleType("xarm")
+    fake_wrapper = types.ModuleType("xarm.wrapper")
+    fake_wrapper.XArmAPI = _arm_factory  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "xarm", fake_xarm_pkg)
+    monkeypatch.setitem(sys.modules, "xarm.wrapper", fake_wrapper)
+
+    class _FakeCam:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(runner_mod, "RealSenseCamera", _FakeCam)
+    monkeypatch.setattr(
+        runner_mod, "prepare_arm_for_motion", lambda arm, mode=0: (arm.set_mode(mode), arm.set_state(0))
+    )
+    monkeypatch.setattr(runner_mod.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(
+        runner_mod.TabletopCubePerceptor,
+        "capture_and_detect",
+        lambda self, cam, t, warmup=4, samples=3: (
+            CubeDetection(
+                valid=True,
+                reason="ok",
+                cube_center_base_m=(0.35, -0.05, 0.00875),
+                cube_top_z_m=0.02375,
+                cube_height_m=0.030,
+                cube_yaw_deg=0.0,
+                z_desk_m=-0.00625,
+            ),
+            np.zeros((2, 2, 3), dtype=np.uint8),
+            np.zeros((2, 2), dtype=np.float32),
+            None,
+        ),
+    )
+    # Force a G2 command on step 1 for the g2_cmd fault test.
+    if fault_kind == "g2_cmd":
+        monkeypatch.setattr(
+            runner_mod, "infer_action_deterministic", lambda actor, obs, device="cpu": np.array([0.0, 0.0, 0.0, -1.0])
+        )
+        monkeypatch.setattr(runner_mod.G2CommandThrottler, "step", lambda self, *a, **kw: 70)
+
+    with pytest.raises(RuntimeError, match="hardware fault"):
+        runner_mod.main(
+            [
+                "--checkpoint",
+                str(ckpt_path),
+                "--mode",
+                "air-test",
+                "--confirm-motion",
+                "--ip",
+                "192.0.2.10",
+                "--expected-sn",
+                "TEST_SN_001",
+                "--out-dir",
+                str(out_dir),
+                "--max-steps",
+                "3",
+            ]
+        )
+
+    assert fault_triggered is True
+    assert arm_holder[0].post_fault_actions == []
+    assert ("set_state", 4) in calls
+    summaries = list(out_dir.glob("*/summary.json"))
+    assert len(summaries) == 1
+    summary = json.loads(summaries[0].read_text(encoding="utf-8"))
+    assert summary["trials"][0]["status"] == "hardware_fault"
+    assert summary["model"]["kinematics_calibrated"] is False

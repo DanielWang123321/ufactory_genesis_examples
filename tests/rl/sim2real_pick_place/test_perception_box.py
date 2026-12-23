@@ -280,3 +280,135 @@ def test_wait_for_live_cube_polls_until_valid_and_confirms() -> None:
     )
     assert det.valid is True
     assert stub.calls == [(3, 3), (1, 3), (1, 3), (2, 3)]
+
+
+def test_deterministic_cli_rejects_dry_run_param_writes_and_missing_sn() -> None:
+    from examples.rl.sim2real_pick_place.deterministic_pick_place import validate_cli_args
+
+    # dry-run + --apply-controller-params + --confirm-motion must be rejected before connection.
+    args_dry = build_arg_parser().parse_args(
+        ["--mode", "dry-run", "--apply-controller-params", "--confirm-motion", "--ip", "192.0.2.10"]
+    )
+    with pytest.raises(SystemExit, match="dry-run"):
+        validate_cli_args(args_dry)
+
+    # --apply-controller-params without --expected-sn must also be rejected.
+    args_no_sn = build_arg_parser().parse_args(
+        ["--mode", "live", "--apply-controller-params", "--confirm-motion", "--ip", "192.0.2.10"]
+    )
+    with pytest.raises(SystemExit, match="--expected-sn"):
+        validate_cli_args(args_no_sn)
+
+
+def test_readonly_check_disables_baud_autocheck_and_fails_on_g2_status_error() -> None:
+    from types import SimpleNamespace
+
+    from examples.rl.sim2real_pick_place.deterministic_pick_place import _check_arm_and_g2_readonly
+
+    baud_flags: list[bool] = []
+    status_calls: list[bool] = []
+
+    class _Inner:
+        _baud_checkset = True
+        gripper_is_support_status = True
+
+        def get_gripper_status(self, *, check_baud: bool = True) -> tuple[int, int]:
+            status_calls.append(check_baud)
+            return (0, 0) if len(status_calls) == 1 else (23, 0)
+
+    arm = SimpleNamespace(
+        axis=6,
+        device_type=6,
+        version="2.5.0",
+        state=2,
+        mode=0,
+        error_code=0,
+        warn_code=0,
+        tcp_offset=[0.0] * 6,
+        tcp_load=[0.874, [0.0, 0.0, 60.0]],
+        collision_sensitivity=2,
+        _arm=_Inner(),
+        set_baud_checkset_enable=lambda enabled: baud_flags.append(bool(enabled)),
+        get_robot_sn=lambda: (0, "TEST_SN_001"),
+        get_gripper_err_code=lambda *, check_baud=True: (assert_false(check_baud), 0)[1:] or (0, 0),
+        get_joint_states=lambda is_radian=True, num=3: (0, [[0.0] * 7, [0.0] * 7, [0.0] * 7]),
+        get_gripper_g2_position=lambda *, check_baud=True: (assert_false(check_baud), 84)[1:] or (0, 84),
+    )
+
+    def assert_false(val: bool) -> int:
+        assert val is False
+        return 0
+
+    arm.get_gripper_err_code = lambda *, check_baud=True: (assert_false(check_baud), 0)
+    arm.get_gripper_g2_position = lambda *, check_baud=True: (assert_false(check_baud), 84)
+
+    ok = _check_arm_and_g2_readonly(arm, "TEST_SN_001")
+    assert ok["g2_status"] == 0
+    assert baud_flags == [False, False]
+    assert status_calls == [False]
+
+    with pytest.raises(RuntimeError, match="get_gripper_status failed"):
+        _check_arm_and_g2_readonly(arm, "TEST_SN_001")
+
+
+def test_compose_calibrated_urdf_rejects_missing_yaml_and_missing_sn(tmp_path: Path) -> None:
+    missing_yaml = tmp_path / "missing_kinematics.yaml"
+    with pytest.raises(FileNotFoundError, match="kinematics calibration YAML not found"):
+        compose_calibrated_urdf("TEST_SN_001", kinematics_yaml=missing_yaml)
+
+    existing_yaml = tmp_path / "kinematics.yaml"
+    existing_yaml.write_text("dummy: true\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="expected_sn"):
+        compose_calibrated_urdf(None, kinematics_yaml=existing_yaml)
+
+
+def test_box_geometry_preflight_delegates_nan_and_jump_rejection(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    import examples.rl.sim2real_pick_place.box_geometry as bg
+
+    class _DummyBackend:
+        def body_pose_in_base(self, _link: str, _q: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+            return np.array([0.3, 0.0, 0.3], dtype=np.float64), np.eye(3, dtype=np.float64)
+
+        def check(self, _q: np.ndarray, *, stage: str) -> SimpleNamespace:
+            _ = stage
+            return SimpleNamespace(min_distance_m=0.05, colliding=False, link_a="a", link_b="b", environment=False)
+
+    monkeypatch.setattr(bg, "solve_ik_dls", lambda *a, **kw: (np.zeros(6), float("nan"), float("nan")))
+    with pytest.raises(RuntimeError, match="IK failed"):
+        bg.check_cartesian_segment_clearance(
+            _DummyBackend(),  # type: ignore[arg-type]
+            (0.3, 0.0, 0.3),
+            0.0,
+            (0.35, 0.0, 0.3),
+            0.0,
+            np.zeros(6),
+            label="nan_seg",
+            samples=2,
+        )
+
+    seq = [0.0, math.pi, 0.0]
+    idx = {"i": 0}
+
+    def _flip_ik(*_a, **_kw):
+        q = np.zeros(6, dtype=np.float64)
+        q[0] = seq[idx["i"]]
+        idx["i"] += 1
+        return q, 0.0, 0.0
+
+    monkeypatch.setattr(bg, "solve_ik_dls", _flip_ik)
+    with pytest.raises(RuntimeError, match=r"jump 180\.00 deg"):
+        bg.check_blended_corner_clearance(
+            _DummyBackend(),  # type: ignore[arg-type]
+            (0.3, 0.0, 0.2),
+            (0.3, 0.0, 0.3),
+            (0.3, 0.1, 0.3),
+            0.0,
+            0.0,
+            0.0,
+            np.zeros(6),
+            radius_m=0.03,
+            label="flip_corner",
+            samples=2,
+        )

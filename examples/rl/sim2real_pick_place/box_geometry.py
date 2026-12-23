@@ -12,7 +12,6 @@ import numpy as np
 import trimesh
 import yaml
 from numpy.typing import NDArray
-from scipy.spatial.transform import Rotation
 from ufactory.config import discover_asset_store
 from ufactory.grippers.g2 import (
     G2_LINKAGE_GEOMETRY,
@@ -31,6 +30,17 @@ from ufactory.kinematics.calibration import build_calibrated_urdf, load_kinemati
 from ufactory.kinematics.tcp_offset import pose_flange_to_tcp
 from ufactory.robots.assembly import compose_robot_urdf
 from ufactory.safety.adapters.mujoco import EnvironmentObstacle, MujocoCollisionBackend
+from ufactory.safety.cartesian import (
+    CartesianPreflightResult,
+    flange_down_target_matrix,
+    solve_mujoco_pose_ik_dls,
+)
+from ufactory.safety.cartesian import (
+    check_blended_corner_clearance as _core_check_blended_corner_clearance,
+)
+from ufactory.safety.cartesian import (
+    check_cartesian_segment_clearance as _core_check_cartesian_segment_clearance,
+)
 
 FloatArray = NDArray[np.float64]
 
@@ -250,9 +260,14 @@ def compose_calibrated_urdf(
     kinematics_yaml: Path | None = DEFAULT_KINEMATICS_YAML,
 ) -> Path:
     base_urdf = compose_robot_urdf("xarm6", "gripper_g2", accessory="d435", mounting_plate=True)
-    if kinematics_yaml is not None and kinematics_yaml.is_file() and expected_sn:
+    if kinematics_yaml is not None:
+        kin_path = Path(kinematics_yaml)
+        if not kin_path.is_file():
+            raise FileNotFoundError(f"kinematics calibration YAML not found: {kin_path}")
+        if not expected_sn:
+            raise ValueError("kinematics calibration requires a non-empty expected_sn")
         kin_cal = load_kinematics_calibration(
-            str(kinematics_yaml),
+            str(kin_path),
             robot_key="xarm6_1305",
             serial_number=expected_sn,
         )
@@ -294,10 +309,7 @@ def flange_pose_matrix(backend: MujocoCollisionBackend, q: FloatArray) -> FloatA
 
 
 def flange_target_matrix(pos_m: tuple[float, float, float] | FloatArray, yaw_deg: float) -> FloatArray:
-    t = np.eye(4, dtype=np.float64)
-    t[:3, :3] = Rotation.from_euler("xyz", [math.pi, 0.0, math.radians(float(yaw_deg))]).as_matrix()
-    t[:3, 3] = np.asarray(pos_m, dtype=np.float64)
-    return t
+    return flange_down_target_matrix(pos_m, yaw_deg)
 
 
 def flange_pose_mm_rpy(pos_m: tuple[float, float, float] | FloatArray, yaw_deg: float) -> list[float]:
@@ -322,13 +334,6 @@ def flange_to_controller_tcp_mm_rad(
     return np.asarray(pose_flange_to_tcp(flange_pose_mm_rpy(pos_m, yaw_deg), tcp_offset_mm_rad), dtype=np.float64)
 
 
-def _pose_error_vec(t_cur: FloatArray, t_tgt: FloatArray) -> FloatArray:
-    pos_err = t_tgt[:3, 3] - t_cur[:3, 3]
-    r_err = t_tgt[:3, :3] @ t_cur[:3, :3].T
-    rot_err = Rotation.from_matrix(r_err).as_rotvec()
-    return np.concatenate([pos_err, rot_err])
-
-
 def solve_ik_dls(
     backend: MujocoCollisionBackend,
     t_target: FloatArray,
@@ -340,37 +345,16 @@ def solve_ik_dls(
     eps: float = 1e-5,
 ) -> tuple[FloatArray, float, float]:
     """Damped least-squares IK matching the calibrated MuJoCo URDF chain."""
-    q = np.asarray(q_init, dtype=np.float64).copy()
-    lows = np.array([backend.model.jnt_range[backend.model.joint(n).id][0] for n in JOINT_NAMES_6], dtype=np.float64)
-    highs = np.array([backend.model.jnt_range[backend.model.joint(n).id][1] for n in JOINT_NAMES_6], dtype=np.float64)
-    lows[3] = max(lows[3], -math.radians(max_abs_j4_deg))
-    highs[3] = min(highs[3], math.radians(max_abs_j4_deg))
-    lows[5] = max(lows[5], -math.radians(max_abs_j6_deg))
-    highs[5] = min(highs[5], math.radians(max_abs_j6_deg))
-
-    lam2 = 1e-4
-    for _ in range(max_iters):
-        t_cur = flange_pose_matrix(backend, q)
-        err = _pose_error_vec(t_cur, t_target)
-        pos_err = float(np.linalg.norm(err[:3]))
-        rot_err_deg = float(math.degrees(np.linalg.norm(err[3:])))
-        if pos_err < 1e-5 and rot_err_deg < 0.005:
-            return q, pos_err, rot_err_deg
-        jac = np.zeros((6, 6), dtype=np.float64)
-        for j in range(6):
-            qp = q.copy()
-            qp[j] += eps
-            tp = flange_pose_matrix(backend, qp)
-            jac[:, j] = _pose_error_vec(t_cur, tp) / eps
-        dq = jac.T @ np.linalg.solve(jac @ jac.T + lam2 * np.eye(6, dtype=np.float64), err)
-        max_step = float(np.max(np.abs(dq)))
-        if max_step > 0.25:
-            dq *= 0.25 / max_step
-        q = np.clip(q + dq, lows, highs)
-
-    t_final = flange_pose_matrix(backend, q)
-    err = _pose_error_vec(t_final, t_target)
-    return q, float(np.linalg.norm(err[:3])), float(math.degrees(np.linalg.norm(err[3:])))
+    return solve_mujoco_pose_ik_dls(
+        backend,
+        t_target,
+        q_init,
+        joint_names=JOINT_NAMES_6,
+        ee_link="link6",
+        joint_abs_limits_deg={3: float(max_abs_j4_deg), 5: float(max_abs_j6_deg)},
+        max_iters=max_iters,
+        eps=eps,
+    )
 
 
 def solve_symmetric_aligned_ik(
@@ -394,7 +378,13 @@ def solve_symmetric_aligned_ik(
             q_seed_try,
             max_abs_j6_deg=MAX_ABS_J6_SEARCH_DEG,
         )
-        if pe <= IK_MAX_POS_ERR_M and re <= IK_MAX_ROT_ERR_DEG:
+        if (
+            np.all(np.isfinite(q))
+            and math.isfinite(pe)
+            and math.isfinite(re)
+            and pe <= IK_MAX_POS_ERR_M
+            and re <= IK_MAX_ROT_ERR_DEG
+        ):
             abs_j6 = abs(math.degrees(float(q[5])))
             if best is None or abs_j6 < best[0]:
                 best = (abs_j6, q, pe, re, yaw)
@@ -426,6 +416,17 @@ class SegmentPreflight:
         }
 
 
+def _to_segment_preflight(res: CartesianPreflightResult) -> SegmentPreflight:
+    return SegmentPreflight(
+        label=res.label,
+        max_dq_deg=res.max_dq_deg,
+        min_flange_z_mm=res.min_ee_z_mm,
+        min_dist_mm=res.min_dist_mm,
+        closest_pair=res.closest_pair,
+        environment=res.environment,
+    )
+
+
 def check_segment_clearance(
     backend: MujocoCollisionBackend,
     q_start: FloatArray,
@@ -437,8 +438,12 @@ def check_segment_clearance(
     max_step_dq_deg: float = 95.0,
 ) -> SegmentPreflight:
     """Fail-closed linear joint-space collision and step-jump preflight."""
-    max_dq_deg = float(np.max(np.abs(np.degrees(q_end - q_start))))
-    if max_dq_deg > max_step_dq_deg:
+    q0 = np.asarray(q_start, dtype=np.float64)
+    q1 = np.asarray(q_end, dtype=np.float64)
+    if not (np.all(np.isfinite(q0)) and np.all(np.isfinite(q1))):
+        raise RuntimeError(f"Segment {label!r} contains non-finite joint targets")
+    max_dq_deg = float(np.max(np.abs(np.degrees(q1 - q0))))
+    if not math.isfinite(max_dq_deg) or max_dq_deg > max_step_dq_deg:
         raise RuntimeError(f"Segment {label!r} exceeds max joint jump {max_step_dq_deg} deg: {max_dq_deg:.2f} deg")
     min_dist = math.inf
     min_flange_z = math.inf
@@ -446,8 +451,10 @@ def check_segment_clearance(
     closest_env = False
     for i in range(samples + 1):
         alpha = i / samples
-        q = (1.0 - alpha) * q_start + alpha * q_end
+        q = (1.0 - alpha) * q0 + alpha * q1
         pos, _ = backend.body_pose_in_base("link6", q)
+        if not np.all(np.isfinite(pos)):
+            raise RuntimeError(f"Segment {label!r} step {i} returned non-finite FK position")
         min_flange_z = min(min_flange_z, float(pos[2]))
         res = backend.check(q, stage=label)
         if not math.isfinite(res.min_distance_m):
@@ -487,69 +494,35 @@ def check_cartesian_segment_clearance(
     max_abs_j6_deg: float = 52.0,
     max_abs_j4_deg: float = MAX_ABS_J4_DEG,
 ) -> SegmentPreflight:
-    """Fail-closed Cartesian straight-line (MoveL) IK continuity and collision preflight."""
-    p0 = np.asarray(pos_start_m, dtype=np.float64)
-    p1 = np.asarray(pos_end_m, dtype=np.float64)
-    dyaw_deg = (float(yaw_end_deg) - float(yaw_start_deg) + 180.0) % 360.0 - 180.0
-    q_prev = np.asarray(q_start, dtype=np.float64).copy()
-    min_dist = math.inf
-    min_flange_z = math.inf
-    closest_pair = ""
-    closest_env = False
-    for i in range(samples + 1):
-        alpha = i / samples
-        pos_i = (1.0 - alpha) * p0 + alpha * p1
-        yaw_i = float(yaw_start_deg) + alpha * dyaw_deg
-        q_i, pe, re = solve_ik_dls(
+    """Fail-closed Cartesian straight-line (MoveL) preflight delegating to ``ufactory.safety.cartesian``."""
+
+    def _ik(target_pose: FloatArray, q_prev: FloatArray) -> tuple[FloatArray, float, float]:
+        return solve_ik_dls(
             backend,
-            flange_target_matrix(pos_i, yaw_i),
+            target_pose,
             q_prev,
             max_abs_j4_deg=max_abs_j4_deg,
             max_abs_j6_deg=MAX_ABS_J6_SEARCH_DEG,
         )
-        if pe > IK_MAX_POS_ERR_M or re > IK_MAX_ROT_ERR_DEG:
-            raise RuntimeError(f"Cartesian segment {label!r} step {i} IK failed: {pe * 1000:.2f} mm / {re:.2f} deg")
-        if abs(math.degrees(float(q_i[5]))) > max_abs_j6_deg:
-            raise RuntimeError(
-                f"Cartesian segment {label!r} step {i} violates |J6|<={max_abs_j6_deg:.1f} deg: "
-                f"{math.degrees(float(q_i[5])):.2f} deg"
-            )
-        if abs(math.degrees(float(q_i[3]))) > max_abs_j4_deg:
-            raise RuntimeError(
-                f"Cartesian segment {label!r} step {i} violates |J4|<={max_abs_j4_deg:.1f} deg: "
-                f"{math.degrees(float(q_i[3])):.2f} deg"
-            )
-        if i > 0:
-            step_deg = float(np.max(np.abs(np.degrees(q_i - q_prev))))
-            if step_deg > max_step_deg:
-                raise RuntimeError(
-                    f"Cartesian segment {label!r} step {i} jump {step_deg:.2f} deg > {max_step_deg:.1f} deg"
-                )
-        fk_pos, _ = backend.body_pose_in_base("link6", q_i)
-        min_flange_z = min(min_flange_z, float(fk_pos[2]))
-        res = backend.check(q_i, stage=label)
-        if not math.isfinite(res.min_distance_m):
-            raise RuntimeError(f"Cartesian segment {label!r} step {i} returned non-finite collision distance")
-        if res.min_distance_m < min_dist:
-            min_dist = float(res.min_distance_m)
-            closest_pair = f"{res.link_a}<->{res.link_b}"
-            closest_env = bool(res.environment)
-        if res.colliding or res.min_distance_m < min_clearance_m:
-            raise RuntimeError(
-                f"Cartesian segment {label!r} failed collision preflight at step {i}: "
-                f"{res.min_distance_m * 1000:.1f} mm < {min_clearance_m * 1000:.1f} mm "
-                f"({res.link_a}<->{res.link_b}, env={res.environment})"
-            )
-        q_prev = q_i
-    max_dq_deg = float(np.max(np.abs(np.degrees(q_prev - q_start))))
-    return SegmentPreflight(
+
+    res = _core_check_cartesian_segment_clearance(
+        backend,
+        pos_start_m,
+        yaw_start_deg,
+        pos_end_m,
+        yaw_end_deg,
+        q_start,
         label=label,
-        max_dq_deg=max_dq_deg,
-        min_flange_z_mm=min_flange_z * 1000.0,
-        min_dist_mm=min_dist * 1000.0,
-        closest_pair=closest_pair,
-        environment=closest_env,
+        ik_solver=_ik,
+        ee_link="link6",
+        samples=samples,
+        min_clearance_m=min_clearance_m,
+        max_ik_pos_err_m=IK_MAX_POS_ERR_M,
+        max_ik_rot_err_deg=IK_MAX_ROT_ERR_DEG,
+        max_step_deg=max_step_deg,
+        joint_abs_limits_deg={3: float(max_abs_j4_deg), 5: float(max_abs_j6_deg)},
     )
+    return _to_segment_preflight(res)
 
 
 def adaptive_arch_blend_radius_m(
@@ -582,91 +555,42 @@ def check_blended_corner_clearance(
     label: str,
     samples: int = 25,
     min_clearance_m: float = MIN_COLLISION_CLEARANCE_M,
+    max_step_deg: float = 20.0,
     max_abs_j6_deg: float = 52.0,
     max_abs_j4_deg: float = MAX_ABS_J4_DEG,
 ) -> SegmentPreflight:
-    """Fail-closed quadratic Bezier corner-blend IK continuity and collision preflight."""
-    pa = np.asarray(pos_a_m, dtype=np.float64)
-    pc = np.asarray(pos_corner_m, dtype=np.float64)
-    pb = np.asarray(pos_b_m, dtype=np.float64)
-    v_in = pc - pa
-    v_out = pb - pc
-    d_in = float(np.linalg.norm(v_in))
-    d_out = float(np.linalg.norm(v_out))
-    if d_in < 1e-6 or d_out < 1e-6:
-        raise RuntimeError(f"Blended corner {label!r} has degenerate segment length: in={d_in:.6f}, out={d_out:.6f}")
-    u_in = v_in / d_in
-    u_out = v_out / d_out
-    r_eff = min(max(0.0, float(radius_m)), 0.45 * d_in, 0.45 * d_out)
-    p_in = pc - r_eff * u_in
-    p_out = pc + r_eff * u_out
+    """Fail-closed quadratic Bezier corner-blend preflight delegating to ``ufactory.safety.cartesian``."""
 
-    def _wrap180(deg: float) -> float:
-        return (deg + 180.0) % 360.0 - 180.0
-
-    dyaw_in = _wrap180(float(yaw_corner_deg) - float(yaw_a_deg))
-    dyaw_out = _wrap180(float(yaw_b_deg) - float(yaw_corner_deg))
-    d_yc_in = -(r_eff / d_in) * dyaw_in
-    d_yc_out = (r_eff / d_out) * dyaw_out
-
-    q_prev = np.asarray(q_corner, dtype=np.float64).copy()
-    q_first: FloatArray | None = None
-    min_dist = math.inf
-    min_flange_z = math.inf
-    closest_pair = ""
-    closest_env = False
-    for i in range(samples + 1):
-        t = i / samples
-        omt = 1.0 - t
-        pos_i = (omt * omt) * p_in + (2.0 * omt * t) * pc + (t * t) * p_out
-        yaw_i = float(yaw_corner_deg) + (omt * omt) * d_yc_in + (t * t) * d_yc_out
-        q_i, pe, re = solve_ik_dls(
+    def _ik(target_pose: FloatArray, q_prev: FloatArray) -> tuple[FloatArray, float, float]:
+        return solve_ik_dls(
             backend,
-            flange_target_matrix(pos_i, yaw_i),
+            target_pose,
             q_prev,
             max_abs_j4_deg=max_abs_j4_deg,
             max_abs_j6_deg=MAX_ABS_J6_SEARCH_DEG,
         )
-        if pe > IK_MAX_POS_ERR_M or re > IK_MAX_ROT_ERR_DEG:
-            raise RuntimeError(f"Blended corner {label!r} step {i} IK failed: {pe * 1000:.2f} mm / {re:.2f} deg")
-        if abs(math.degrees(float(q_i[5]))) > max_abs_j6_deg:
-            raise RuntimeError(
-                f"Blended corner {label!r} step {i} violates |J6|<={max_abs_j6_deg:.1f} deg: "
-                f"{math.degrees(float(q_i[5])):.2f} deg"
-            )
-        if abs(math.degrees(float(q_i[3]))) > max_abs_j4_deg:
-            raise RuntimeError(
-                f"Blended corner {label!r} step {i} violates |J4|<={max_abs_j4_deg:.1f} deg: "
-                f"{math.degrees(float(q_i[3])):.2f} deg"
-            )
-        fk_pos, _ = backend.body_pose_in_base("link6", q_i)
-        min_flange_z = min(min_flange_z, float(fk_pos[2]))
-        res = backend.check(q_i, stage=label)
-        if not math.isfinite(res.min_distance_m):
-            raise RuntimeError(f"Blended corner {label!r} step {i} returned non-finite collision distance")
-        if res.min_distance_m < min_dist:
-            min_dist = float(res.min_distance_m)
-            closest_pair = f"{res.link_a}<->{res.link_b}"
-            closest_env = bool(res.environment)
-        if res.colliding or res.min_distance_m < min_clearance_m:
-            raise RuntimeError(
-                f"Blended corner {label!r} failed collision preflight at step {i}: "
-                f"{res.min_distance_m * 1000:.1f} mm < {min_clearance_m * 1000:.1f} mm "
-                f"({res.link_a}<->{res.link_b}, env={res.environment})"
-            )
-        if q_first is None:
-            q_first = q_i.copy()
-        q_prev = q_i
-    assert q_first is not None
-    max_dq_deg = float(np.max(np.abs(np.degrees(q_prev - q_first))))
-    return SegmentPreflight(
+
+    res = _core_check_blended_corner_clearance(
+        backend,
+        pos_a_m,
+        pos_corner_m,
+        pos_b_m,
+        yaw_a_deg,
+        yaw_corner_deg,
+        yaw_b_deg,
+        q_corner,
+        radius_m=radius_m,
         label=label,
-        max_dq_deg=max_dq_deg,
-        min_flange_z_mm=min_flange_z * 1000.0,
-        min_dist_mm=min_dist * 1000.0,
-        closest_pair=closest_pair,
-        environment=closest_env,
+        ik_solver=_ik,
+        ee_link="link6",
+        samples=samples,
+        min_clearance_m=min_clearance_m,
+        max_ik_pos_err_m=IK_MAX_POS_ERR_M,
+        max_ik_rot_err_deg=IK_MAX_ROT_ERR_DEG,
+        max_step_deg=max_step_deg,
+        joint_abs_limits_deg={3: float(max_abs_j4_deg), 5: float(max_abs_j6_deg)},
     )
+    return _to_segment_preflight(res)
 
 
 def compute_pick_place_heights_m(

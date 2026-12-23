@@ -22,7 +22,6 @@ from typing import Any
 
 import numpy as np
 import torch
-import yaml
 from numpy.typing import NDArray
 from rsl_rl.models import MLPModel
 from tensordict import TensorDict
@@ -33,6 +32,8 @@ from ufactory.hardware.xarm import (
     MODE_POSITION,
     MODE_SERVO,
     REPORT_READY_STATES,
+    REPORT_STATE_STOPPING,
+    disable_modbus_baud_autocheck,
     prepare_arm_for_motion,
 )
 from ufactory.safety.adapters.mujoco import MujocoCollisionBackend
@@ -62,6 +63,7 @@ from examples.rl.sim2real_pick_place.box_geometry import (
     solve_ik_dls,
 )
 from examples.rl.sim2real_pick_place.deterministic_pick_place import (
+    EMPTY_SPAWN_REASONS,
     _check_arm_and_g2_readonly,
     _countdown_wait,
     _read_g2_status,
@@ -69,6 +71,7 @@ from examples.rl.sim2real_pick_place.deterministic_pick_place import (
     _wait_for_live_cube,
 )
 from examples.rl.sim2real_pick_place.perception import CubeDetection, CubePerceptionConfig, TabletopCubePerceptor
+from examples.rl.sim2real_pick_place.rl.checkpoint import validate_and_load_sim2real_checkpoint
 
 FloatArray = NDArray[np.float64]
 
@@ -79,6 +82,7 @@ G2_CLOSE_FLOOR_GAP_M = 0.015
 G2_MAX_CAUGHT_GAP_MM = 40.0
 AIR_TEST_Z_OFFSET_M = 0.080
 DEFAULT_CHECKPOINT = Path(__file__).resolve().parents[3] / "outputs/rl/model_1200.pt"
+_HARDWARE_ABORT_PREFIXES: tuple[str, ...] = ("poll_error_", "set_servo_angle_j_code_", "g2_cmd_code_")
 
 
 def is_g2_caught_valid(
@@ -98,9 +102,12 @@ def is_spawn_zone_cleared(
     ever_over_box: bool,
     same_spot_tol_m: float = 0.035,
 ) -> tuple[bool, str]:
-    """Distinguish residual cube at original spot from a new cube placed early elsewhere."""
+    """Distinguish confirmed empty spawn, indeterminate perception failures, and residual cube."""
     if not post_det.valid or post_det.cube_center_base_m is None:
-        return True, "empty"
+        reason = str(getattr(post_det, "reason", "") or "").strip()
+        if reason in EMPTY_SPAWN_REASONS:
+            return True, "empty"
+        return False, f"indeterminate:{reason or 'invalid_detection'}"
     post_xy = (float(post_det.cube_center_base_m[0]), float(post_det.cube_center_base_m[1]))
     dist_m = math.hypot(post_xy[0] - float(pre_xy_m[0]), post_xy[1] - float(pre_xy_m[1]))
     if dist_m <= float(same_spot_tol_m):
@@ -137,22 +144,18 @@ def load_actor_only(
     *,
     device: str = "cpu",
 ) -> tuple[MLPModel, dict[str, Any]]:
-    """Load ONLY the Actor network and its obs normalizer (never instantiates Critic)."""
-    ckpt_path = Path(checkpoint_path).resolve()
-    if not ckpt_path.is_file():
-        raise FileNotFoundError(f"checkpoint not found: {ckpt_path}")
-    cfg_path = ckpt_path.parent / "resolved_config.yaml"
-    if not cfg_path.is_file():
-        raise FileNotFoundError(f"missing resolved_config.yaml beside checkpoint: {cfg_path}")
-    cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    """Verify manifest & config first, then load ONLY the Actor with ``weights_only=True``."""
+    payload, cfg, _manifest = validate_and_load_sim2real_checkpoint(
+        checkpoint_path,
+        device=device,
+        require_resolved_config=True,
+        require_manifest=True,
+        require_critic=False,
+    )
     actor_cfg = deepcopy(cfg["train"]["actor"])
-    cls_name = actor_cfg.pop("class_name")
-    if cls_name != "MLPModel":
-        raise ValueError(f"unsupported actor class_name: {cls_name!r}")
+    actor_cfg.pop("class_name")
     num_actions = int(cfg["environment"].get("num_actions", NUM_ACTIONS))
     num_obs = int(cfg["environment"].get("num_obs", NUM_POLICY_OBS))
-    if num_obs != NUM_POLICY_OBS or num_actions != NUM_ACTIONS:
-        raise ValueError(f"expected ({NUM_POLICY_OBS}, {NUM_ACTIONS}) policy I/O, got ({num_obs}, {num_actions})")
 
     dummy_obs = TensorDict({"policy": torch.zeros(1, num_obs, dtype=torch.float32, device=device)}, batch_size=[1])
     actor = MLPModel(
@@ -162,11 +165,7 @@ def load_actor_only(
         output_dim=num_actions,
         **actor_cfg,
     ).to(device)
-    payload = torch.load(str(ckpt_path), map_location=device, weights_only=False)
-    actor_sd = payload.get("actor_state_dict")
-    if actor_sd is None:
-        raise KeyError(f"checkpoint missing 'actor_state_dict': {ckpt_path}")
-    actor.load_state_dict(actor_sd, strict=True)
+    actor.load_state_dict(payload["actor_state_dict"], strict=True)
     actor.eval()
     return actor, cfg
 
@@ -459,6 +458,7 @@ def _send_g2_async(arm: Any, pos_mm: int, *, speed_mm_s: int = G2_DEFAULT_SPEED_
         force=int(force_pct),
         wait=False,
         wait_motion=False,
+        check_baud=False,
     )
     return int(code)
 
@@ -468,7 +468,11 @@ def _summarize_rl_trials(results: list[dict[str, Any]]) -> dict[str, Any]:
     passed = sum(
         1
         for r in results
-        if r.get("status") == "completed" and r.get("ever_over_box") is True and r.get("spawn_zone_cleared") is True
+        if r.get("status") == "completed"
+        and r.get("ever_over_box") is True
+        and r.get("grasp_evidenced") is True
+        and r.get("release_evidenced") is True
+        and r.get("spawn_zone_cleared") is True
     )
     rate = (passed / total) if total > 0 else 0.0
     motion_vals = [float(r["motion_cycle_s"]) for r in results if r.get("motion_cycle_s") is not None]
@@ -658,6 +662,11 @@ def main(argv: list[str] | None = None) -> None:
     z_desk_nominal = float(env_cfg.get("z_desk_m", DEFAULT_DESK_Z_M))
     box_spec = BoxTaskSpec.from_packaging_yaml()
     urdf_path = compose_calibrated_urdf(args.expected_sn, kinematics_yaml=args.kinematics_yaml)
+    model_info = {
+        "urdf_path": str(urdf_path),
+        "kinematics_calibrated": args.kinematics_yaml is not None,
+        "kinematics_yaml": None if args.kinematics_yaml is None else str(Path(args.kinematics_yaml).resolve()),
+    }
     drive_z = _urdf_drive_joint_z_from_link6(urdf_path)
     pad_center_below_m, tip_below_cube_m = g2_pad_heights_below_link6_m(
         box_spec.cube_size_m, drive_z_from_link6_m=drive_z
@@ -705,14 +714,16 @@ def main(argv: list[str] | None = None) -> None:
 
     from xarm.wrapper import XArmAPI
 
-    arm = XArmAPI(args.ip, do_not_open=False, is_radian=True)
+    arm = XArmAPI(args.ip, do_not_open=False, is_radian=True, baud_checkset=False)
     try:
+        disable_modbus_baud_autocheck(arm)
         time.sleep(0.3)
         status_before = _check_arm_and_g2_readonly(arm, args.expected_sn)
         q_cur = np.asarray(status_before["q_rad"], dtype=np.float64)
         print(f"[PRECHECK] SN={status_before['sn']} state={status_before['state']} err={status_before['error_code']}")
         print(
-            f"[PRECHECK] g2={status_before['g2_pos_mm']}mm status={status_before['g2_status']} "
+            f"[PRECHECK] urdf={urdf_path.name} calibrated={model_info['kinematics_calibrated']} "
+            f"g2={status_before['g2_pos_mm']}mm status={status_before['g2_status']} "
             f"ckpt={args.checkpoint.name} mode={args.mode} speed_scale={args.speed_scale}"
         )
 
@@ -747,6 +758,7 @@ def main(argv: list[str] | None = None) -> None:
                 summary = {
                     "mode": "dry-run",
                     "checkpoint": str(args.checkpoint.resolve()),
+                    "model": model_info,
                     "status_before": status_before,
                     "dry_run": dry_report,
                 }
@@ -891,7 +903,7 @@ def main(argv: list[str] | None = None) -> None:
                         tick_t0 = time.monotonic()
                         _assert_live_arm_healthy(arm)
                         js_code, js = arm.get_joint_states(is_radian=True, num=3)
-                        g_code, g_mm = arm.get_gripper_g2_position()
+                        g_code, g_mm = arm.get_gripper_g2_position(check_baud=False)
                         gs_code, g_status = _read_g2_status(arm, check_baud=False)
                         if int(js_code) != 0 or int(g_code) != 0 or int(gs_code) != 0:
                             aborted_reason = f"poll_error_js{js_code}_g{g_code}_gs{gs_code}"
@@ -1035,6 +1047,61 @@ def main(argv: list[str] | None = None) -> None:
                             break
 
                 motion_s = time.monotonic() - t_trial0
+                grasp_evidenced = bool(caught_steps > 0 or press_protect_steps > 0)
+                release_evidenced = bool(ever_over_box and release_ee_mm is not None and release_hold >= 5)
+                hardware_fault = aborted_reason is not None and aborted_reason.startswith(_HARDWARE_ABORT_PREFIXES)
+                if aborted_reason is not None and not hardware_fault:
+                    err_now = int(getattr(arm, "error_code", 0) or 0)
+                    state_now = int(getattr(arm, "state", -1))
+                    if err_now != 0 or state_now not in REPORT_READY_STATES:
+                        hardware_fault = True
+                        aborted_reason = f"{aborted_reason};arm_unhealthy_err{err_now}_state{state_now}"
+
+                if hardware_fault:
+                    try:
+                        arm.set_state(REPORT_STATE_STOPPING)
+                    except Exception:
+                        pass
+                    rec = {
+                        "trial": trial_idx,
+                        "mode": args.mode,
+                        "status": "hardware_fault",
+                        "aborted_reason": aborted_reason,
+                        "cube_obs_mm": [round(cx * 1000.0, 2), round(cy * 1000.0, 2)],
+                        "cube_yaw_deg": round(float(det.cube_yaw_deg), 2),
+                        "steps": n_steps_done,
+                        "motion_cycle_s": round(motion_s, 3),
+                        "min_dist_mm": round(min_dist_trial_mm, 2) if math.isfinite(min_dist_trial_mm) else None,
+                        "g2_cmds": g2_cmds_sent,
+                        "caught_steps": caught_steps,
+                        "press_protect_steps": press_protect_steps,
+                        "grasp_evidenced": grasp_evidenced,
+                        "release_evidenced": release_evidenced,
+                        "max_abs_currents_a": [round(float(v), 3) for v in max_abs_currents_a],
+                        "release_ee_mm": release_ee_mm if release_ee_mm is not None else last_caught_ee_mm,
+                        "ever_over_box": ever_over_box,
+                        "spawn_zone_cleared": False,
+                        "post_clear_reason": "skipped_hardware_fault",
+                    }
+                    trial_results.append(rec)
+                    print("[TRIAL]", json.dumps(rec, ensure_ascii=False), flush=True)
+                    metrics = _summarize_rl_trials(trial_results)
+                    (run_dir / "summary.json").write_text(
+                        json.dumps(
+                            {
+                                "mode": args.mode,
+                                "checkpoint": str(args.checkpoint),
+                                "model": model_info,
+                                "metrics": metrics,
+                                "trials": trial_results,
+                            },
+                            indent=2,
+                        )
+                        + "\n",
+                        encoding="utf-8",
+                    )
+                    raise RuntimeError(f"trial {trial_idx} hardware fault: {aborted_reason}")
+
                 if args.mode == "live":
                     print(
                         f"[POST {trial_idx}/{args.trials}] 正在回扫描位复检，请等待倒计时提示后再放置下一块红块...",
@@ -1075,6 +1142,8 @@ def main(argv: list[str] | None = None) -> None:
                     "g2_cmds": g2_cmds_sent,
                     "caught_steps": caught_steps,
                     "press_protect_steps": press_protect_steps,
+                    "grasp_evidenced": grasp_evidenced,
+                    "release_evidenced": release_evidenced,
                     "max_abs_currents_a": [round(float(v), 3) for v in max_abs_currents_a],
                     "release_ee_mm": release_ee_mm if release_ee_mm is not None else last_caught_ee_mm,
                     "ever_over_box": ever_over_box,
@@ -1089,6 +1158,7 @@ def main(argv: list[str] | None = None) -> None:
                         {
                             "mode": args.mode,
                             "checkpoint": str(args.checkpoint),
+                            "model": model_info,
                             "metrics": metrics,
                             "trials": trial_results,
                         },
@@ -1102,6 +1172,13 @@ def main(argv: list[str] | None = None) -> None:
                 ):
                     raise RuntimeError(f"trial {trial_idx} aborted: {aborted_reason}")
             print("[SUMMARY]", json.dumps(_summarize_rl_trials(trial_results), ensure_ascii=False), flush=True)
+    except BaseException:
+        if args.mode in ("air-test", "live"):
+            try:
+                arm.set_state(REPORT_STATE_STOPPING)
+            except Exception:
+                pass
+        raise
     finally:
         arm.disconnect()
 

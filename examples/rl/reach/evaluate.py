@@ -39,6 +39,7 @@ from ufactory.training import (
 )
 
 from .config import (
+    REACH_ACTION_CONTRACT,
     REACH_RL_ROBOTS,
     REACH_RUNTIME_ENV_CONTRACT_KEYS,
     build_reach_task_configs,
@@ -68,6 +69,7 @@ def _build_sb3_policy(bundle: dict[str, Any], *, device: Any) -> Any:
         expected_task="reach",
         expected_robot_key=bundle["artifact"]["robot_key"],
         expected_runtime_env=bundle["expected_env"],
+        expected_action_contract=REACH_ACTION_CONTRACT,
         runtime_env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
         task_validator=validate_reach_checkpoint_contract,
     )
@@ -178,6 +180,7 @@ def _load_checkpoint_bundles(args: argparse.Namespace, seeds: list[int]) -> tupl
                 expected_task="reach",
                 expected_robot_key=runtime_config.robot.key,
                 expected_runtime_env=expected_env,
+                expected_action_contract=REACH_ACTION_CONTRACT,
                 runtime_env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
                 task_validator=validate_reach_checkpoint_contract,
             )
@@ -191,6 +194,7 @@ def _load_checkpoint_bundles(args: argparse.Namespace, seeds: list[int]) -> tupl
                 expected_robot_key=runtime_config.robot.key,
                 expected_runtime_env=expected_env,
                 expected_framework="sb3",
+                expected_action_contract=REACH_ACTION_CONTRACT,
                 runtime_env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
                 task_validator=validate_reach_checkpoint_contract,
             )

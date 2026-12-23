@@ -210,3 +210,44 @@ def test_pick_place_sb3_gamma_must_match_reward_gamma(tmp_path: Path) -> None:
     ok_sac.write_text(_yaml(recipe), encoding="utf-8")
     pp_env, _, _ = build_pick_place_task_configs("xarm6", recipe_path=ok_sac)
     assert pp_env["reward_gamma"] == pytest.approx(0.995)
+
+
+def test_pick_place_provenance_matches_runtime_contract_keys(tmp_path: Path) -> None:
+    import hashlib
+    import json
+
+    from ufactory.training import (
+        load_training_config,
+        runtime_env_contract,
+        write_run_provenance,
+        write_training_config,
+    )
+
+    from examples.rl.pick_place.config import PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS
+
+    pytest.importorskip("trimesh")
+    pp_env, pp_reward, pp_robot = build_pick_place_task_configs("xarm6", recipe_path=GRASP_RECIPE)
+    cfg_path = tmp_path / "config.yaml"
+    write_training_config(
+        cfg_path,
+        task="pick_place",
+        robot_key="xarm6_1305",
+        env=pp_env,
+        reward=pp_reward,
+        robot=pp_robot,
+        train={"seed": 1},
+    )
+    artifact = load_training_config(cfg_path)
+    prov_path = tmp_path / "provenance.json"
+    write_run_provenance(
+        prov_path,
+        training_config=artifact,
+        source_paths=[cfg_path],
+        runtime_env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
+    )
+    prov = json.loads(prov_path.read_text(encoding="utf-8"))
+    expected_contract = runtime_env_contract(artifact["env"], keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS)
+    expected_hash = hashlib.sha256(
+        json.dumps(expected_contract, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    assert prov["runtime_env_contract_sha256"] == expected_hash

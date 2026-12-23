@@ -23,7 +23,6 @@ dependencies = [
     "ufactory-genesis>=0.4.1.dev0",
     "numpy>=1.26",
     "pyyaml>=6.0",
-    "scipy",
     "trimesh>=4.8.2",
 ]
 classifiers = [
@@ -110,8 +109,6 @@ module = [
     "pyrealsense2.*",
     "rsl_rl",
     "rsl_rl.*",
-    "scipy",
-    "scipy.*",
     "stable_baselines3",
     "stable_baselines3.*",
     "tensordict",
@@ -139,3 +136,8 @@ markers = [
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["examples*"]
+
+[tool.setuptools.package-data]
+"examples.rl.reach" = ["recipe.yaml"]
+"examples.rl.pick_place" = ["recipe.yaml"]
+"examples.rl.sim2real_pick_place.rl" = ["recipe.yaml"]

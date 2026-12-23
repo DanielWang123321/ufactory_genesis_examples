@@ -15,6 +15,7 @@ from ufactory.training import ArtifactError, CheckpointManifest, load_training_r
 
 REACH_ENV_VERSION = 3
 REACH_SUCCESS_DISTANCE_M = 0.005
+REACH_ACTION_CONTRACT = "normalized_joint_position_delta"
 REACH_RL_ROBOTS = tuple(robot_cli_choices())
 
 REACH_RUNTIME_ENV_CONTRACT_KEYS: tuple[str, ...] = (
@@ -152,14 +153,18 @@ def validate_reach_checkpoint_contract(
     config: Mapping[str, Any],
     manifest: CheckpointManifest,
 ) -> None:
-    """Enforce reach v3 environment version and 5 mm success threshold on checkpoints."""
+    """Enforce reach v3 environment version, action contract, and 5 mm success threshold."""
 
-    del manifest
     env = config["env"]
     if config.get("task") == "reach":
         if env.get("env_version") != REACH_ENV_VERSION:
             raise ArtifactError(
                 "reach environment version changed (3 * dof + 6 observations, accumulated commands); retrain the policy"
+            )
+        if manifest.executor_action_contract != REACH_ACTION_CONTRACT:
+            raise ArtifactError(
+                f"checkpoint artifact mismatch: reach action contract must be {REACH_ACTION_CONTRACT!r}, "
+                f"got {manifest.executor_action_contract!r}"
             )
         if env.get("success_distance_m") != REACH_SUCCESS_DISTANCE_M:
             raise ArtifactError("checkpoint artifact mismatch: reach success_distance_m (5 mm required)")

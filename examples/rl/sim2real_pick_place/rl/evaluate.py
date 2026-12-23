@@ -18,7 +18,6 @@ from typing import Any
 import imageio.v2 as imageio
 import numpy as np
 import torch
-import yaml
 from rsl_rl.runners import OnPolicyRunner
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -28,6 +27,7 @@ if str(REPO_ROOT) not in sys.path:
 from ufactory.training import assert_actor_only_obs_group
 from ufactory.training.rsl_rl import RslRlVecEnvWrapper, rsl_rl_inference_policy
 
+from examples.rl.sim2real_pick_place.rl.checkpoint import validate_and_load_sim2real_checkpoint
 from examples.rl.sim2real_pick_place.rl.env import DEFAULT_RECIPE_PATH, Sim2RealBoxPickPlaceEnv
 
 
@@ -43,6 +43,11 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--record-video", type=Path, default=None, help="Optional B=1 GLB MP4 output path")
     parser.add_argument("--device", choices=("gpu", "cpu"), default="gpu")
     parser.add_argument("--out-json", type=Path, default=None)
+    parser.add_argument(
+        "--allow-unverified-checkpoint",
+        action="store_true",
+        help="Offline-only: allow legacy checkpoint without .checkpoint_manifest.json (still weights_only=True)",
+    )
     return parser.parse_args()
 
 
@@ -74,16 +79,15 @@ def _summarize_records(records: list[dict[str, float]], elapsed_s: float) -> dic
 def main() -> None:
     args = _parse_args()
     ckpt_path = args.checkpoint.resolve()
-    if not ckpt_path.is_file():
-        raise FileNotFoundError(f"checkpoint not found: {ckpt_path}")
-
-    resolved_cfg = ckpt_path.parent / "resolved_config.yaml"
-    if args.recipe is not None:
-        cfg = yaml.safe_load(args.recipe.read_text(encoding="utf-8"))
-    elif resolved_cfg.is_file():
-        cfg = yaml.safe_load(resolved_cfg.read_text(encoding="utf-8"))
-    else:
-        cfg = yaml.safe_load(DEFAULT_RECIPE_PATH.read_text(encoding="utf-8"))
+    payload, cfg, _manifest = validate_and_load_sim2real_checkpoint(
+        ckpt_path,
+        device="cpu",
+        recipe_override=args.recipe,
+        default_recipe_path=DEFAULT_RECIPE_PATH,
+        require_resolved_config=False,
+        require_manifest=not bool(args.allow_unverified_checkpoint),
+        require_critic=False,
+    )
 
     env_cfg = dict(cfg["environment"])
     reward_cfg = dict(cfg["reward"])
@@ -103,7 +107,7 @@ def main() -> None:
     )
     vec_env = RslRlVecEnvWrapper(env)
     runner = OnPolicyRunner(vec_env, train_cfg, log_dir=None, device=str(env.device))
-    runner.load(str(ckpt_path), map_location=str(env.device))
+    runner.alg.load(payload, None, strict=True)
     actor = runner.get_inference_policy(device=str(env.device))
     policy = rsl_rl_inference_policy(actor, obs_key="policy")
 

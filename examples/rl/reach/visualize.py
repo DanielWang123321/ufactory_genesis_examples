@@ -48,6 +48,7 @@ from ufactory.training import (
 from ufactory.visualization.glb import glb_pbr_surfaces, glb_view_surface
 
 from .config import (
+    REACH_ACTION_CONTRACT,
     REACH_RL_ROBOTS,
     REACH_RUNTIME_ENV_CONTRACT_KEYS,
     build_reach_task_configs,
@@ -106,6 +107,7 @@ def main() -> None:
             expected_task="reach",
             expected_robot_key=runtime_config.robot.key,
             expected_runtime_env=expected_env,
+            expected_action_contract=REACH_ACTION_CONTRACT,
             runtime_env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
             task_validator=validate_reach_checkpoint_contract,
         )
@@ -118,6 +120,7 @@ def main() -> None:
             expected_robot_key=runtime_config.robot.key,
             expected_runtime_env=expected_env,
             expected_framework="sb3",
+            expected_action_contract=REACH_ACTION_CONTRACT,
             runtime_env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
             task_validator=validate_reach_checkpoint_contract,
         )
@@ -172,6 +175,7 @@ def main() -> None:
                     expected_task="reach",
                     expected_robot_key=runtime_config.robot.key,
                     expected_runtime_env=expected_env,
+                    expected_action_contract=REACH_ACTION_CONTRACT,
                     runtime_env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
                     task_validator=validate_reach_checkpoint_contract,
                 )

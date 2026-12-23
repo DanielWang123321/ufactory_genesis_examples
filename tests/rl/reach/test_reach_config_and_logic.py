@@ -419,3 +419,81 @@ def test_legacy_32_substep_reach_checkpoint_requires_explicit_override(tmp_path:
         task_validator=validate_reach_checkpoint_contract,
     )
     assert validated_cfg["env"]["substeps"] == 32
+
+
+def test_reach_rejects_mismatched_action_contract_and_matches_provenance_hash(tmp_path: Path) -> None:
+    import hashlib
+    import json
+
+    from ufactory.config import resolve_runtime_config_sources
+    from ufactory.training import write_run_provenance
+
+    from examples.rl.reach.config import REACH_ACTION_CONTRACT
+
+    overlay = tmp_path / "custom_runtime.yaml"
+    overlay.write_text("schema_version: 1\ntask:\n  parameters:\n    episode_length_s: 0.16\n", encoding="utf-8")
+    rt_cfg = load_runtime_config("xarm6", task="reach", config_path=overlay)
+    resolved_sources = resolve_runtime_config_sources(rt_cfg)
+    assert overlay.resolve() in resolved_sources
+
+    env_cfg, reward_cfg, robot_cfg = build_reach_task_configs("xarm6", recipe_path=RECIPE, runtime_config_path=overlay)
+    cfg_path = tmp_path / "config.yaml"
+    write_training_config(
+        cfg_path,
+        task="reach",
+        robot_key="xarm6_1305",
+        env=env_cfg,
+        reward=reward_cfg,
+        robot=robot_cfg,
+        train={"seed": 7},
+    )
+    artifact = load_training_config(cfg_path)
+    ckpt_path = tmp_path / "model_0.pt"
+    ckpt_path.write_bytes(b"dummy checkpoint")
+    write_checkpoint_manifest(
+        ckpt_path,
+        training_config=artifact,
+        executor_action_contract="unrelated_joint_velocity",
+    )
+
+    with pytest.raises(ArtifactError, match="action contract"):
+        validate_checkpoint_artifacts(
+            ckpt_path,
+            cfg_path,
+            expected_task="reach",
+            expected_robot_key="xarm6_1305",
+            expected_runtime_env=env_cfg,
+            runtime_env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
+            task_validator=validate_reach_checkpoint_contract,
+        )
+
+    write_checkpoint_manifest(
+        ckpt_path,
+        training_config=artifact,
+        executor_action_contract=REACH_ACTION_CONTRACT,
+    )
+    _, manifest = validate_checkpoint_artifacts(
+        ckpt_path,
+        cfg_path,
+        expected_task="reach",
+        expected_robot_key="xarm6_1305",
+        expected_runtime_env=env_cfg,
+        expected_action_contract=REACH_ACTION_CONTRACT,
+        runtime_env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
+        task_validator=validate_reach_checkpoint_contract,
+    )
+    assert manifest.executor_action_contract == REACH_ACTION_CONTRACT
+
+    prov_path = tmp_path / "run_provenance.json"
+    write_run_provenance(
+        prov_path,
+        training_config=artifact,
+        source_paths=list(resolved_sources),
+        runtime_env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
+    )
+    prov = json.loads(prov_path.read_text(encoding="utf-8"))
+    expected_contract = runtime_env_contract(artifact["env"], keys=REACH_RUNTIME_ENV_CONTRACT_KEYS)
+    expected_hash = hashlib.sha256(
+        json.dumps(expected_contract, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    assert prov["runtime_env_contract_sha256"] == expected_hash

@@ -28,7 +28,7 @@ configure_runtime()
 
 import genesis as gs
 import ufactory
-from ufactory.config import discover_asset_store, load_runtime_config
+from ufactory.config import discover_asset_store, load_runtime_config, resolve_runtime_config_sources
 from ufactory.simulation.compat import require_genesis_runtime
 from ufactory.training import (
     build_sb3_train_config,
@@ -45,6 +45,7 @@ from ufactory.training import (
 from ufactory.training.runtime import prepare_log_dir
 
 from .config import (
+    REACH_ACTION_CONTRACT,
     REACH_RL_ROBOTS,
     REACH_RUNTIME_ENV_CONTRACT_KEYS,
     build_reach_task_configs,
@@ -52,7 +53,7 @@ from .config import (
 )
 from .env import ReachEnv
 
-EXECUTOR_ACTION_CONTRACT = "normalized_joint_position_delta"
+EXECUTOR_ACTION_CONTRACT = REACH_ACTION_CONTRACT
 
 
 def _checkpoint_iteration(path: Path) -> int:
@@ -165,6 +166,7 @@ def main() -> None:
                 expected_task="reach",
                 expected_robot_key=runtime_config.robot.key,
                 expected_runtime_env=env_cfg,
+                expected_action_contract=EXECUTOR_ACTION_CONTRACT,
                 runtime_env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
                 task_validator=validate_reach_checkpoint_contract,
             )
@@ -176,6 +178,7 @@ def main() -> None:
                 expected_robot_key=runtime_config.robot.key,
                 expected_runtime_env=env_cfg,
                 expected_framework="sb3",
+                expected_action_contract=EXECUTOR_ACTION_CONTRACT,
                 runtime_env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
                 task_validator=validate_reach_checkpoint_contract,
             )
@@ -240,7 +243,7 @@ def main() -> None:
     for optional in (repo_root / "pyproject.toml", repo_root / "uv.lock"):
         if optional.is_file():
             provenance_sources.append(optional)
-    provenance_sources.extend(asset_store.require(source) for source in runtime_config.sources)
+    provenance_sources.extend(resolve_runtime_config_sources(runtime_config, asset_store))
     asset_root = asset_store.root.resolve()
     for source in {path.resolve() for path in provenance_sources}:
         if source.is_relative_to(repo_root):
@@ -258,6 +261,7 @@ def main() -> None:
         log_dir / "run_provenance.json",
         training_config=artifact,
         source_paths=provenance_sources,
+        runtime_env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
     )
 
     require_genesis_runtime(gs)
@@ -301,20 +305,14 @@ def main() -> None:
                 runner.checkpoint_env = env
                 if resume_state is not None:
                     print(f"Resuming full training state from {args.resume}")
-                    load_iteration = runner.alg.load(resume_state, None, strict=True)
-                    if load_iteration:
-                        runner.current_learning_iteration = int(resume_state["iter"])
-                    resume_infos = resume_state.get("infos")
-                    if isinstance(resume_infos, dict) and "ufactory_env_state" in resume_infos:
-                        env.load_training_state_dict(resume_infos["ufactory_env_state"])
-                    runner.current_learning_iteration = int(runner.current_learning_iteration) + 1
+                    runner.restore_training_state(resume_state, env=env, strict=True)
                 try:
-                    runner.learn(
+                    runner.learn_segment(
                         num_learning_iterations=max_iterations,
                         init_at_random_ep_len=randomize_initial_episode_length and resume_state is None,
                     )
                 finally:
-                    last_iteration = int(runner.current_learning_iteration)
+                    last_iteration = runner.last_completed_iteration
             else:
                 from stable_baselines3.common.vec_env import VecNormalize
                 from ufactory.training.sb3 import (
@@ -355,6 +353,7 @@ def main() -> None:
                         expected_task="reach",
                         expected_robot_key=runtime_config.robot.key,
                         expected_runtime_env=env_cfg,
+                        expected_action_contract=EXECUTOR_ACTION_CONTRACT,
                         runtime_env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
                         task_validator=validate_reach_checkpoint_contract,
                     )
