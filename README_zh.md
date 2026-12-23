@@ -14,7 +14,7 @@
 # 1. Pre-install PyTorch >= 2.8 matching your platform
 pip install "torch>=2.8"
 
-# 2. Install editable package with RL extras (uses rsl-rl-lib>=5.5.0,<6)
+# 2. Install editable package with RL extras (uses rsl-rl-lib>=5.5.0,<7)
 pip install -e ".[rl]"
 
 # Optional: real-robot control and RealSense D435 capture
@@ -24,7 +24,7 @@ pip install -e ".[rl,real]"
 pip install -e ".[rl,dev]"
 ```
 
-- **为何使用 `rsl-rl-lib>=5.5.0,<6`**：`5.5.0+` 移除了 `torchvision` 硬依赖（减少对预装 `torch` 的版本冲突），上界 `<6` 用于隔离未验证的 `6.x` 破坏性变更。
+- **为何使用 `rsl-rl-lib>=5.5.0,<7`**：`5.5.0+` 移除了 `torchvision` 硬依赖（减少对预装 `torch` 的版本冲突），已双版本验证 `5.5.x` 与 `6.x`（含 `6.1.0` 严格加载 5.x 检查点），上界 `<7` 用于隔离未来未验证的大版本变更。
 - **不在 Git 中提交大体积产物**：检查点（`.pt`、`.zip`）、视频（`.mp4`）、采集包（`.npz`）与日志默认写入被忽略的 `outputs/`。
 
 ## 强化学习示例

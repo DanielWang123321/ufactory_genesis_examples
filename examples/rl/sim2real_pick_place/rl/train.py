@@ -126,16 +126,18 @@ def main() -> None:
             for k in ("collect_time", "collection_time", "learn_time"):
                 if k in raw_locs:
                     row[k] = round(float(raw_locs[k]), 4)
+            stats_dict = raw_locs.get("stats_dict") if isinstance(raw_locs.get("stats_dict"), dict) else {}
             if "learning_rate" in raw_locs:
                 row["learning_rate"] = float(_to_json_scalar(raw_locs["learning_rate"]))
+            elif "Optimizer/learning_rate" in stats_dict:
+                row["learning_rate"] = float(_to_json_scalar(stats_dict["Optimizer/learning_rate"]))
             elif hasattr(runner, "alg") and hasattr(runner.alg, "learning_rate"):
                 row["learning_rate"] = float(runner.alg.learning_rate)
-            if "action_std" in raw_locs:
-                a_std = raw_locs["action_std"]
-                if isinstance(a_std, torch.Tensor):
-                    row["action_std"] = round(float(a_std.detach().mean().item()), 4)
-                elif isinstance(a_std, (int, float)):
-                    row["action_std"] = round(float(a_std), 4)
+            raw_std = raw_locs.get("action_std", stats_dict.get("Model/mean_policy_std"))
+            if isinstance(raw_std, torch.Tensor):
+                row["action_std"] = round(float(raw_std.detach().mean().item()), 4)
+            elif isinstance(raw_std, (int, float)):
+                row["action_std"] = round(float(raw_std), 4)
             last_log_snapshot = row
             with metrics_path.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(row, ensure_ascii=False) + "\n")

@@ -14,7 +14,7 @@ Pre-install `torch>=2.8` matching your platform (Python 3.14 requires `>=2.9`; A
 # 1. Pre-install PyTorch >= 2.8 matching your platform
 pip install "torch>=2.8"
 
-# 2. Install editable package with RL extras (uses rsl-rl-lib>=5.5.0,<6)
+# 2. Install editable package with RL extras (uses rsl-rl-lib>=5.5.0,<7)
 pip install -e ".[rl]"
 
 # Optional: real-robot control and RealSense D435 capture
@@ -24,7 +24,7 @@ pip install -e ".[rl,real]"
 pip install -e ".[rl,dev]"
 ```
 
-- **Why `rsl-rl-lib>=5.5.0,<6`**: `5.5.0+` drops the hard `torchvision` dependency (reducing version conflicts with pre-installed `torch`), while `<6` guards against unverified `6.x` breaking changes.
+- **Why `rsl-rl-lib>=5.5.0,<7`**: `5.5.0+` drops the hard `torchvision` dependency (reducing version conflicts with pre-installed `torch`), both `5.5.x` and `6.x` are validated (including strict loading of 5.x checkpoints on `6.1.0`), and `<7` guards against future major breaking changes.
 - **No large artifacts in Git**: checkpoints (`.pt`, `.zip`), videos (`.mp4`), captures (`.npz`), and logs write under `outputs/` (gitignored).
 
 ## Reinforcement learning examples

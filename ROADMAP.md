@@ -2,7 +2,7 @@
 
 ## 0.0.1.dev0 (current)
 
-- Standalone repository for task-level RL and Sim2Real examples built on `ufactory-genesis>=0.4.1.dev0` and `rsl-rl-lib>=5.5.0,<6`.
+- Standalone repository for task-level RL and Sim2Real examples built on `ufactory-genesis>=0.4.1.dev0` and `rsl-rl-lib>=5.5.0,<7`.
 - Current examples:
   - `examples/rl/reach/`
   - `examples/rl/pick_place/`

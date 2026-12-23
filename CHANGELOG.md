@@ -17,3 +17,4 @@
   - Added `examples/rl/reach/{config,evaluation,logic}.py` (constants, `build_reach_task_configs`, `REACH_RUNTIME_ENV_CONTRACT_KEYS`, `validate_reach_checkpoint_contract`, fixed-target evaluation, and Genesis-free reach math).
   - Updated all `reach` / `pick_place` entries and tests to pass explicit `runtime_env_keys` and `task_validator` callbacks into `ufactory.training.validate_checkpoint_artifacts` / `validate_and_load_{rsl,sb3}_checkpoint`.
   - Migrated `tests/rl/pick_place/test_pick_place_config.py` and `tests/rl/reach/test_reach_config_and_logic.py`.
+- Added dual-version compatibility for `rsl-rl-lib>=5.5.0,<7` (validated on `5.5.2` and `6.1.0`, including strict loading of 5.x checkpoints): updated `sim2real_pick_place/rl/train.py` `_hooked_log` to read `stats_dict["Optimizer/learning_rate"]` / `stats_dict["Model/mean_policy_std"]` on `6.x`.
