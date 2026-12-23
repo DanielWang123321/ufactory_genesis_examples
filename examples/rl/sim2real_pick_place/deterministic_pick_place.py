@@ -20,7 +20,6 @@ from typing import Any
 import cv2
 import numpy as np
 from numpy.typing import NDArray
-from ufactory.cameras import compute_link_to_frame_transform, load_camera_calibration
 from ufactory.grippers.g2 import gripper_g2_gap_m_to_sim_drive
 from ufactory.hardware.cameras import RealSenseCamera
 from ufactory.hardware.xarm import (
@@ -63,13 +62,16 @@ from examples.rl.sim2real_pick_place.box_geometry import (
     check_blended_corner_clearance,
     check_cartesian_segment_clearance,
     check_segment_clearance,
+    clamp_blend_radius_m,
     compose_calibrated_urdf,
     compute_pick_place_heights_m,
     flange_pose_matrix,
     flange_target_matrix,
     flange_to_controller_tcp_mm_rad,
+    resolve_d435_color_extrinsic,
     solve_ik_dls,
     solve_symmetric_aligned_ik,
+    verify_live_d435_calibration,
 )
 from examples.rl.sim2real_pick_place.perception import CubeDetection, CubePerceptionConfig, TabletopCubePerceptor
 
@@ -223,7 +225,9 @@ def plan_pick_place_trial(
         gripper_drive_rad=gripper_g2_gap_m_to_sim_drive(box_spec.cube_size_m),
     )
     resolved_blend_m = (
-        adaptive_arch_blend_radius_m(cy, box_spec) if blend_radius_m is None else max(0.0, float(blend_radius_m))
+        clamp_blend_radius_m(pos_grasp, pos_lift, pos_release, adaptive_arch_blend_radius_m(cy, box_spec))
+        if blend_radius_m is None
+        else float(blend_radius_m)
     )
     grasp_min_clearance_m = min(min_clearance_m, max(0.0025, grasp_tip_clearance_m + air_test_offset_m - 0.001))
     preflight = (
@@ -279,6 +283,16 @@ def plan_pick_place_trial(
             box_yaw_deg,
             q_lift,
             label="lift->release",
+            min_clearance_m=min_clearance_m,
+        ),
+        check_cartesian_segment_clearance(
+            backend,
+            pos_lift,
+            aligned_yaw,
+            pos_scan,
+            0.0,
+            q_lift,
+            label="lift->scan",
             min_clearance_m=min_clearance_m,
         ),
         check_cartesian_segment_clearance(
@@ -462,14 +476,19 @@ def _move_g2_and_trace(
     last_pos: int | None = None
     last_status: int | None = None
     last_state: int | None = None
+    last_sc: int | None = None
+    last_gc: int | None = None
+    completed = False
     deadline = t0 + timeout_s
     while time.perf_counter() < deadline:
         sc, status = _read_g2_status(arm, check_baud=False)
         gc, gp = arm.get_gripper_g2_position(check_baud=False)
+        last_sc = int(sc)
+        last_gc = int(gc)
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        pos_val = int(gp) if int(gc) == 0 else None
+        pos_val = int(gp) if last_gc == 0 else None
         state_val: int | None = None
-        if int(sc) == 0:
+        if last_sc == 0:
             last_status = int(status)
             state_val = last_status & 0x03
             last_state = state_val
@@ -482,10 +501,17 @@ def _move_g2_and_trace(
         elif state_val in (G2_STATUS_STOPPED, G2_STATUS_CAUGHT) and (seen_moving or elapsed_ms >= 150.0):
             done_count += 1
             if done_count >= 2:
+                completed = True
                 break
         else:
             done_count = 0
         time.sleep(0.025)
+    if not completed or last_status is None or last_pos is None:
+        raise RuntimeError(
+            f"G2 feedback failed or timed out for target {pos_mm} mm after {timeout_s:.2f}s "
+            f"(completed={completed}, last_sc={last_sc}, last_gc={last_gc}, "
+            f"last_pos={last_pos}, last_status={last_status})"
+        )
     return {
         "cmd_mm": float(pos_mm),
         "speed_mm_s": int(speed_mm_s),
@@ -602,6 +628,8 @@ def validate_cli_args(args: argparse.Namespace) -> None:
         raise SystemExit("--ip is required to connect to a real robot")
     if args.mode in ("air-test", "live") and not args.expected_sn:
         raise SystemExit("--expected-sn is required for air-test and live modes")
+    if int(args.trials) < 1:
+        raise SystemExit("--trials must be >= 1")
 
 
 def run(args: argparse.Namespace) -> None:
@@ -617,12 +645,13 @@ def run(args: argparse.Namespace) -> None:
         "kinematics_calibrated": args.kinematics_yaml is not None,
         "kinematics_yaml": None if args.kinematics_yaml is None else str(Path(args.kinematics_yaml).resolve()),
     }
-    if args.calib is not None:
-        calib = load_camera_calibration(args.calib)
-        assert calib.t_flange_optical_cv is not None
-        t_link6_cam = calib.t_flange_optical_cv
-    else:
-        t_link6_cam = compute_link_to_frame_transform(urdf_path, "link6", "d435_color_optical_frame")
+    t_link6_cam, loaded_calib = resolve_d435_color_extrinsic(
+        urdf_path,
+        args.calib,
+        expected_camera_sn=args.serial,
+        expected_robot_sn=args.expected_sn,
+        require_robot_sn=(args.mode in ("air-test", "live")),
+    )
 
     backend = build_collision_backend(urdf_path, z_desk_m=DEFAULT_DESK_Z_M, box_spec=box_spec, include_box=True)
     perceptor = TabletopCubePerceptor(CubePerceptionConfig(desk_z_prior_m=DEFAULT_DESK_Z_M))
@@ -630,6 +659,7 @@ def run(args: argparse.Namespace) -> None:
     from xarm.wrapper import XArmAPI
 
     arm = XArmAPI(args.ip, do_not_open=False, is_radian=True, baud_checkset=False)
+    motion_session_active = False
     try:
         disable_modbus_baud_autocheck(arm)
         time.sleep(0.3)
@@ -646,6 +676,7 @@ def run(args: argparse.Namespace) -> None:
 
         status_after_params: dict[str, Any] | None = None
         if args.apply_controller_params:
+            motion_session_active = True
             print(
                 f"[PARAMS] Updating tcp_load -> {COMBINED_TOOL_LOAD_KG} kg {list(COMBINED_TOOL_COM_MM)}, "
                 f"collision_sensitivity -> {args.collision_sensitivity}"
@@ -691,10 +722,12 @@ def run(args: argparse.Namespace) -> None:
             return summary_obj
 
         with RealSenseCamera(serial=args.serial, color_res=(848, 480), depth_res=(848, 480), fps=30) as cam:
+            verify_live_d435_calibration(cam, loaded_calib, expected_camera_sn=args.serial)
             # One-time auto-exposure/depth stream warmup after opening the camera.
             for _ in range(8):
                 cam.read_frame(align_to_color=True)
             if args.mode in ("air-test", "live"):
+                motion_session_active = True
                 prepare_arm_for_motion(arm, mode=MODE_POSITION, dof=6)
                 g_prep = int(arm.set_gripper_enable(True, check_baud=False))
                 if g_prep != 0:
@@ -718,7 +751,9 @@ def run(args: argparse.Namespace) -> None:
                 check_segment_clearance(backend, q_start, q_scan_init, label="init->scan")
                 _move_g2_and_trace(arm, pos_mm=84.0, speed_mm_s=args.g2_speed, force=30)
                 _move_joint(arm, q_scan_init, speed_rad_s=args.movej_speed_rad_s)
-                _, js_now = arm.get_joint_states(is_radian=True, num=3)
+                js_code, js_now = arm.get_joint_states(is_radian=True, num=3)
+                if int(js_code) != 0:
+                    raise RuntimeError(f"get_joint_states failed after initial move to SCAN: code={js_code}")
                 q_cur = np.asarray(js_now[0][:6], dtype=np.float64)
             else:
                 q_cur = q_start
@@ -775,6 +810,8 @@ def run(args: argparse.Namespace) -> None:
                             {"trial": trial_idx, "status": "detect_failed", "detection": det.to_summary_dict()}
                         )
                         _flush_summary()
+                        if args.mode == "dry-run":
+                            raise RuntimeError(f"dry-run cube detection failed: {det.reason}")
                         _wait_next_trial(trial_idx)
                         continue
 
@@ -824,7 +861,10 @@ def run(args: argparse.Namespace) -> None:
                     rec["status"] = "dry_run_ok"
                     results.append(rec)
                     _flush_summary()
-                    print(f"[DRY-RUN OK] All {len(plan.preflight)} preflight checks passed (5 MoveL + blend@lift)")
+                    print(
+                        f"[DRY-RUN OK] All {len(plan.preflight)} preflight checks passed "
+                        "(start->scan + 5 MoveL + lift->scan + blend@lift)"
+                    )
                     continue
 
                 t_trial0 = time.perf_counter()
@@ -906,9 +946,11 @@ def run(args: argparse.Namespace) -> None:
 
                     sc, g_status_carry = _read_g2_status(arm, check_baud=False)
                     gc, g_after_carry = arm.get_gripper_g2_position(check_baud=False)
-                    g_carry_mm = int(g_after_carry) if int(gc) == 0 else -1
-                    g_status_val = int(g_status_carry) if int(sc) == 0 else None
-                    g_state_carry = (g_status_val & 0x03) if g_status_val is not None else None
+                    if int(sc) != 0 or int(gc) != 0:
+                        raise RuntimeError(f"G2 feedback failed after carry: status_code={sc}, pos_code={gc}")
+                    g_carry_mm = int(g_after_carry)
+                    g_status_val = int(g_status_carry)
+                    g_state_carry = g_status_val & 0x03
                     object_caught_carry = g_state_carry == G2_STATUS_CAUGHT
                     rec["g2_after_carry_mm"] = g_carry_mm
                     rec["g2_status_after_carry"] = g_status_val
@@ -931,7 +973,9 @@ def run(args: argparse.Namespace) -> None:
                     rec["status"] = (
                         "dropped_in_transit" if args.mode == "live" and not object_caught_carry else "completed"
                     )
-                _, js_now = arm.get_joint_states(is_radian=True, num=3)
+                js_code, js_now = arm.get_joint_states(is_radian=True, num=3)
+                if int(js_code) != 0:
+                    raise RuntimeError(f"get_joint_states failed after trial {trial_idx}: code={js_code}")
                 q_cur = np.asarray(js_now[0][:6], dtype=np.float64)
                 rec["motion_cycle_s"] = round(time.perf_counter() - t_trial0, 2)
                 if args.mode == "live":
@@ -982,7 +1026,7 @@ def run(args: argparse.Namespace) -> None:
         )
         print(f"[SAVED] {out_json}", flush=True)
     except BaseException:
-        if args.mode in ("air-test", "live"):
+        if motion_session_active:
             try:
                 arm.set_state(REPORT_STATE_STOPPING)
             except Exception:

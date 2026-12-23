@@ -76,8 +76,56 @@ def _summarize_records(records: list[dict[str, float]], elapsed_s: float) -> dic
     }
 
 
+def collect_episodes_fixed_quota(
+    env: Any,
+    policy: Any,
+    *,
+    target_eps: int,
+    num_envs: int,
+    record_video: bool = False,
+) -> tuple[list[dict[str, float]], list[np.ndarray]]:
+    """Collect an equal per-env quota of completed episodes to avoid fast-env bias."""
+    if target_eps < 1 or num_envs < 1:
+        raise ValueError(f"target_eps and num_envs must be >= 1, got ({target_eps}, {num_envs})")
+    obs, _ = env.reset()
+    quotas = [target_eps // num_envs + (1 if i < target_eps % num_envs else 0) for i in range(num_envs)]
+    collected = [0] * num_envs
+    records: list[dict[str, float]] = []
+    frames: list[np.ndarray] = []
+
+    with torch.inference_mode():
+        while len(records) < target_eps:
+            # STRICT Actor-only input: never pass obs["critic"] or any privileged tensor!
+            policy_only = assert_actor_only_obs_group({"policy": obs["policy"]})
+            actions = policy(policy_only)
+            obs, _, terminated, truncated, extras = env.step(actions)
+            if (
+                record_video
+                and getattr(env, "camera", None) is not None
+                and (int(env.episode_length_buf[0].item()) % 2 == 0)
+            ):
+                frames.append(env.camera.render(rgb=True)[0])
+            if "terminal" in extras:
+                term = extras["terminal"]
+                if "env_ids" in term:
+                    done_indices = [int(v.item()) for v in term["env_ids"].reshape(-1)]
+                else:
+                    done_mask = (terminated | truncated).detach().cpu().numpy()
+                    done_indices = [int(i) for i in np.flatnonzero(done_mask)]
+                for j, env_i in enumerate(done_indices):
+                    if len(records) >= target_eps or collected[env_i] >= quotas[env_i]:
+                        continue
+                    collected[env_i] += 1
+                    records.append({k: float(v[j].item()) for k, v in term.items() if k != "env_ids"})
+    return records, frames
+
+
 def main() -> None:
     args = _parse_args()
+    if int(args.episodes) < 1:
+        raise SystemExit("--episodes must be >= 1")
+    if int(args.num_envs) < 1:
+        raise SystemExit("--num-envs must be >= 1")
     ckpt_path = args.checkpoint.resolve()
     payload, cfg, _manifest = validate_and_load_sim2real_checkpoint(
         ckpt_path,
@@ -111,27 +159,15 @@ def main() -> None:
     actor = runner.get_inference_policy(device=str(env.device))
     policy = rsl_rl_inference_policy(actor, obs_key="policy")
 
-    obs, _ = env.reset()
-    records: list[dict[str, float]] = []
-    frames: list[np.ndarray] = []
     t0 = time.monotonic()
     target_eps = 1 if record_video else int(args.episodes)
-
-    with torch.inference_mode():
-        while len(records) < target_eps:
-            # STRICT Actor-only input: never pass obs["critic"] or any privileged tensor!
-            policy_only = assert_actor_only_obs_group({"policy": obs["policy"]})
-            actions = policy(policy_only)
-            obs, _, terminated, truncated, extras = env.step(actions)
-            if record_video and env.camera is not None and (int(env.episode_length_buf[0].item()) % 2 == 0):
-                frames.append(env.camera.render(rgb=True)[0])
-            if "terminal" in extras:
-                term = extras["terminal"]
-                count = int(term["success"].numel())
-                for i in range(count):
-                    if len(records) >= target_eps:
-                        break
-                    records.append({k: float(v[i].item()) for k, v in term.items()})
+    records, frames = collect_episodes_fixed_quota(
+        env,
+        policy,
+        target_eps=target_eps,
+        num_envs=num_envs,
+        record_video=record_video,
+    )
 
     elapsed_s = time.monotonic() - t0
     summary = _summarize_records(records, elapsed_s)

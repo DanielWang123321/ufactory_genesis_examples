@@ -33,7 +33,6 @@ environment:
   rim_clearance_m: 0.040
   carry_j6_clamp_deg: 35.0
   release_gap_m: 0.055
-  min_lift_above_desk_m: 0.060
   cube_tip_clearance_m: 0.005
   success_hold_steps: 5
   g2_caught_force_threshold_n: 0.5

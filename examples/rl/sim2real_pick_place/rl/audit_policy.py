@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Offline kinematics, G2-hygiene, and MuJoCo collision safety audit for RL checkpoints.
 
-Strictly offline (zero real-robot connection, zero ``examples.*`` imports).
+Strictly offline (zero real-robot connection, zero cross-task ``examples.*`` imports).
 """
 
 from __future__ import annotations
@@ -28,6 +28,7 @@ from ufactory.grippers.g2 import gripper_g2_gap_m_to_sim_drive
 from ufactory.training.rsl_rl import RslRlVecEnvWrapper, rsl_rl_inference_policy
 
 from examples.rl.sim2real_pick_place.box_geometry import (
+    DEFAULT_BOX_XY_MARGIN_M,
     DEFAULT_EXPECTED_SN,
     BoxTaskSpec,
     build_collision_backend,
@@ -191,8 +192,79 @@ def _audit_mujoco_trajectories(
     }
 
 
+def collect_audit_trajectories_fixed_quota(
+    env: Any,
+    policy: Any,
+    *,
+    target_eps: int,
+    num_envs: int,
+) -> tuple[list[dict[str, float]], list[dict[str, np.ndarray]]]:
+    """Collect aligned post-step/pre-reset trajectories with fixed per-env quotas."""
+    if target_eps < 1 or num_envs < 1:
+        raise ValueError(f"target_eps and num_envs must be >= 1, got ({target_eps}, {num_envs})")
+    obs, _ = env.reset()
+    quotas = [target_eps // num_envs + (1 if i < target_eps % num_envs else 0) for i in range(num_envs)]
+    collected = [0] * num_envs
+    buffers: list[dict[str, list[np.ndarray]]] = [
+        {"q_arm": [], "qd_arm": [], "ee_pos": [], "g2_gap_m": [], "g2_cmd_m": [], "caught": [], "act": []}
+        for _ in range(num_envs)
+    ]
+    completed_trajs: list[dict[str, np.ndarray]] = []
+    term_records: list[dict[str, float]] = []
+
+    with torch.inference_mode():
+        while len(term_records) < target_eps:
+            actions = policy(obs["policy"])
+            act_np = actions.detach().cpu().numpy()
+            obs, _, terminated, truncated, extras = env.step(actions)
+            if "step_state" not in extras:
+                raise RuntimeError("env.step() must return extras['step_state'] for aligned trajectory audit")
+            st = extras["step_state"]
+            q_np = st["q_arm"].detach().cpu().numpy()
+            qd_np = st["qd_arm"].detach().cpu().numpy()
+            ee_np = st["ee_pos"].detach().cpu().numpy()
+            gap_np = st["g2_gap_m"].detach().cpu().numpy()
+            g2_cmd_np = st["g2_cmd_m"].detach().cpu().numpy()
+            caught_np = st["caught"].detach().cpu().numpy()
+
+            for i in range(num_envs):
+                if collected[i] >= quotas[i]:
+                    continue
+                buf = buffers[i]
+                buf["q_arm"].append(q_np[i].copy())
+                buf["qd_arm"].append(qd_np[i].copy())
+                buf["ee_pos"].append(ee_np[i].copy())
+                buf["g2_gap_m"].append(np.array([gap_np[i]], dtype=np.float32))
+                buf["g2_cmd_m"].append(np.array([g2_cmd_np[i]], dtype=np.float32))
+                buf["caught"].append(np.array([caught_np[i]], dtype=np.float32))
+                buf["act"].append(act_np[i].copy())
+
+            if "terminal" in extras:
+                term = extras["terminal"]
+                if "env_ids" in term:
+                    done_indices = [int(v.item()) for v in term["env_ids"].reshape(-1)]
+                else:
+                    done_mask = (terminated | truncated).detach().cpu().numpy()
+                    done_indices = [int(i) for i in np.flatnonzero(done_mask)]
+                for j, env_i in enumerate(done_indices):
+                    buf = buffers[env_i]
+                    if len(term_records) < target_eps and collected[env_i] < quotas[env_i]:
+                        collected[env_i] += 1
+                        term_records.append({k: float(v[j].item()) for k, v in term.items() if k != "env_ids"})
+                        completed_trajs.append({k: np.stack(v, axis=0) for k, v in buf.items()})
+                    for v in buf.values():
+                        v.clear()
+    return term_records, completed_trajs
+
+
 def main() -> None:
     args = _parse_args()
+    if int(args.episodes) < 1:
+        raise SystemExit("--episodes must be >= 1")
+    if int(args.num_envs) < 1:
+        raise SystemExit("--num-envs must be >= 1")
+    if int(args.mujoco_episodes) < 0:
+        raise SystemExit("--mujoco-episodes must be >= 0")
     ckpt_path = args.checkpoint.resolve()
     payload, cfg, _manifest = validate_and_load_sim2real_checkpoint(
         ckpt_path,
@@ -224,49 +296,12 @@ def main() -> None:
     actor = runner.get_inference_policy(device=str(env.device))
     policy = rsl_rl_inference_policy(actor, obs_key="policy")
 
-    obs, _ = env.reset()
-    buffers: list[dict[str, list[np.ndarray]]] = [
-        {"q_arm": [], "qd_arm": [], "ee_pos": [], "g2_gap_m": [], "g2_cmd_m": [], "caught": [], "act": []}
-        for _ in range(num_envs)
-    ]
-    completed_trajs: list[dict[str, np.ndarray]] = []
-    term_records: list[dict[str, float]] = []
-
-    with torch.inference_mode():
-        while len(term_records) < int(args.episodes):
-            actions = policy(obs["policy"])
-            q_now = env.robot.get_dofs_position(env.arm_dof_idx).detach().cpu().numpy()
-            qd_now = env.robot.get_dofs_velocity(env.arm_dof_idx).detach().cpu().numpy()
-            ee_now = env.ee_link.get_pos().detach().cpu().numpy()
-            gap_now = env.measured_gap_m().detach().cpu().numpy()
-            caught_now = env.g2_caught_bit.detach().cpu().numpy()
-            act_np = actions.detach().cpu().numpy()
-
-            obs, _, terminated, truncated, extras = env.step(actions)
-            g2_cmd_now = env.gap_cmd.detach().cpu().numpy()
-            done_mask = (terminated | truncated).detach().cpu().numpy()
-
-            for i in range(num_envs):
-                buf = buffers[i]
-                buf["q_arm"].append(q_now[i].copy())
-                buf["qd_arm"].append(qd_now[i].copy())
-                buf["ee_pos"].append(ee_now[i].copy())
-                buf["g2_gap_m"].append(np.array([gap_now[i]], dtype=np.float32))
-                buf["g2_cmd_m"].append(np.array([g2_cmd_now[i]], dtype=np.float32))
-                buf["caught"].append(np.array([caught_now[i]], dtype=np.float32))
-                buf["act"].append(act_np[i].copy())
-
-            if "terminal" in extras:
-                done_indices = np.flatnonzero(done_mask)
-                term = extras["terminal"]
-                for j, env_i in enumerate(done_indices):
-                    if len(term_records) >= int(args.episodes):
-                        break
-                    term_records.append({k: float(v[j].item()) for k, v in term.items()})
-                    buf = buffers[int(env_i)]
-                    completed_trajs.append({k: np.stack(v, axis=0) for k, v in buf.items()})
-                    for v in buf.values():
-                        v.clear()
+    term_records, completed_trajs = collect_audit_trajectories_fixed_quota(
+        env,
+        policy,
+        target_eps=int(args.episodes),
+        num_envs=num_envs,
+    )
 
     ctrl_dt = float(env.ctrl_dt)
     all_qd = np.concatenate([np.abs(tr["qd_arm"]) for tr in completed_trajs], axis=0)
@@ -293,11 +328,12 @@ def main() -> None:
         z_flange_floor_m=float(env.z_flange_floor_m),
         box_xy_margin_m=0.0,
     )
+    box_xy_margin_m = float(env_cfg.get("box_xy_margin_m", DEFAULT_BOX_XY_MARGIN_M))
     mj_inflated = _audit_mujoco_trajectories(
         mj_subset,
         z_desk_m=float(env.z_desk_nominal),
         z_flange_floor_m=float(env.z_flange_floor_m),
-        box_xy_margin_m=0.025,
+        box_xy_margin_m=box_xy_margin_m,
     )
 
     def _mean(key: str) -> float:

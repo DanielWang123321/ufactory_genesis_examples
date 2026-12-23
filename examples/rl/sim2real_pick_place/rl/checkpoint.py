@@ -136,13 +136,10 @@ def validate_and_load_sim2real_checkpoint(
         cfg_source = Path(recipe_override).resolve()
         if not cfg_source.is_file():
             raise FileNotFoundError(f"recipe config not found: {cfg_source}")
-        cfg_for_manifest = beside_cfg if beside_cfg.is_file() else None
     elif beside_cfg.is_file():
         cfg_source = beside_cfg
-        cfg_for_manifest = beside_cfg
     elif not require_resolved_config and default_recipe_path is not None:
         cfg_source = Path(default_recipe_path).resolve()
-        cfg_for_manifest = None
     else:
         raise FileNotFoundError(f"missing resolved_config.yaml beside checkpoint: {beside_cfg}")
 
@@ -163,10 +160,18 @@ def validate_and_load_sim2real_checkpoint(
 
     manifest: dict[str, Any] | None = None
     mpath = manifest_path_for(ckpt)
-    if require_manifest or mpath.is_file():
+    if require_manifest:
+        # Always bind the manifest check strictly to the config file actually loaded and returned.
         manifest = validate_sim2real_checkpoint_manifest(
             ckpt,
-            resolved_config_path=cfg_for_manifest,
+            resolved_config_path=cfg_source,
+            expected_obs_dim=num_obs,
+            expected_action_dim=num_actions,
+        )
+    elif mpath.is_file() and recipe_override is None and cfg_source == beside_cfg:
+        manifest = validate_sim2real_checkpoint_manifest(
+            ckpt,
+            resolved_config_path=cfg_source,
             expected_obs_dim=num_obs,
             expected_action_dim=num_actions,
         )

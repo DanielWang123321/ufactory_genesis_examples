@@ -104,7 +104,7 @@ def test_offline_16_frame_replay_and_trial_preflight(tmp_path: Path) -> None:
     assert heights["z_pregrasp_m"] - heights["z_grasp_m"] < 0.075
     assert heights["z_transit_m"] == pytest.approx(heights["z_release_m"])
     plan = plan_pick_place_trial(backend, urdf, spec, q_start, det)
-    assert len(plan.preflight) == 7
+    assert len(plan.preflight) == 8
     assert [p.label for p in plan.preflight] == [
         "start->scan",
         "scan->pregrasp",
@@ -112,6 +112,7 @@ def test_offline_16_frame_replay_and_trial_preflight(tmp_path: Path) -> None:
         "grasp->lift",
         "blend@lift",
         "lift->release",
+        "lift->scan",
         "release->scan",
     ]
     for item in plan.preflight:
@@ -212,7 +213,7 @@ def test_plan_rejects_cube_near_box_front_wall() -> None:
         z_desk_m=DEFAULT_DESK_Z_M,
     )
     plan_edge = plan_pick_place_trial(backend, urdf, spec, q_start, det_edge)
-    assert len(plan_edge.preflight) == 7
+    assert len(plan_edge.preflight) == 8
     assert plan_edge.blend_radius_m == pytest.approx(0.044, abs=1e-6)
 
     # Y = +120 mm infringes G2 right_outer_knuckle against inflated box wall (Y = 175 mm).
@@ -412,3 +413,282 @@ def test_box_geometry_preflight_delegates_nan_and_jump_rejection(monkeypatch) ->
             label="flip_corner",
             samples=2,
         )
+
+
+def test_blend_radius_clamped_and_oversized_explicit_rejected() -> None:
+    spec = BoxTaskSpec.from_packaging_yaml()
+    urdf = compose_calibrated_urdf(DEFAULT_EXPECTED_SN)
+    backend = build_collision_backend(urdf, z_desk_m=DEFAULT_DESK_Z_M, box_spec=spec, include_box=True)
+    q_start = np.array([-0.006981, -0.553269, -0.44855, 0.003491, 1.001819, -0.003491], dtype=np.float64)
+    det = CubeDetection(
+        valid=True,
+        reason="ok",
+        cube_center_base_m=(0.379, -0.035, DEFAULT_DESK_Z_M + 0.015),
+        cube_top_z_m=DEFAULT_DESK_Z_M + 0.030,
+        cube_height_m=0.030,
+        cube_yaw_deg=7.4,
+        z_desk_m=DEFAULT_DESK_Z_M,
+    )
+    plan = plan_pick_place_trial(backend, urdf, spec, q_start, det)
+    max_r = 0.45 * min(
+        float(np.linalg.norm(np.array(plan.pos_lift) - np.array(plan.pos_grasp))),
+        float(np.linalg.norm(np.array(plan.pos_release) - np.array(plan.pos_lift))),
+    )
+    assert plan.blend_radius_m == pytest.approx(max_r, abs=1e-9)
+    assert plan.blend_radius_m < 0.100
+
+    with pytest.raises(RuntimeError, match="exceeds 45% segment limit"):
+        plan_pick_place_trial(backend, urdf, spec, q_start, det, blend_radius_m=0.100)
+
+
+def test_deterministic_g2_feedback_timeout_and_cli_trials_validation(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from examples.rl.sim2real_pick_place.deterministic_pick_place import _move_g2_and_trace, validate_cli_args
+
+    args_zero = build_arg_parser().parse_args(
+        ["--mode", "live", "--confirm-motion", "--ip", "192.0.2.10", "--expected-sn", "TEST_SN_001", "--trials", "0"]
+    )
+    with pytest.raises(SystemExit, match="--trials must be >= 1"):
+        validate_cli_args(args_zero)
+
+    arm = SimpleNamespace(
+        _arm=SimpleNamespace(get_gripper_status=lambda check_baud=False: (23, 0)),
+        set_baud_checkset_enable=lambda _v: 0,
+        set_gripper_g2_position=lambda **kw: 0,
+        get_gripper_g2_position=lambda check_baud=False: (23, 0),
+        get_gripper_status=lambda: (23, 0),
+    )
+    with pytest.raises(RuntimeError, match="G2 feedback failed or timed out"):
+        _move_g2_and_trace(arm, pos_mm=84.0, speed_mm_s=112, force=30, timeout_s=0.05)
+
+
+def test_deterministic_sn_mismatch_and_dry_run_detect_fail_closed(tmp_path: Path, monkeypatch) -> None:
+    import json
+    import sys
+    import types
+
+    import examples.rl.sim2real_pick_place.deterministic_pick_place as det_mod
+
+    calls: list[tuple[str, object]] = []
+
+    class _FakeInner:
+        _baud_checkset = True
+        gripper_is_support_status = True
+
+        def get_gripper_status(self, *, check_baud: bool = True):
+            return 0, 0
+
+    class _FakeArm:
+        def __init__(self, *_a, **_kw):
+            self.axis = 6
+            self.device_type = 6
+            self.version = "2.5.0"
+            self.state = 2
+            self.mode = 0
+            self.error_code = 0
+            self.warn_code = 0
+            self.tcp_offset = [0.0] * 6
+            self.tcp_load = [0.874, [0.0, 0.0, 60.0]]
+            self.collision_sensitivity = 2
+            self._arm = _FakeInner()
+            self._sn = "WRONG_SN_999"
+
+        def set_baud_checkset_enable(self, _v: bool) -> int:
+            return 0
+
+        def get_robot_sn(self):
+            return 0, self._sn
+
+        def get_gripper_err_code(self, *, check_baud: bool = True):
+            return 0, 0
+
+        def get_joint_states(self, is_radian: bool = True, num: int = 3):
+            return 0, [[0.0, -0.35, -0.95, 0.0, 1.30, 0.0, 0.0], [0.0] * 7, [0.0] * 7]
+
+        def get_gripper_g2_position(self, *, check_baud: bool = True):
+            return 0, 84
+
+        def set_state(self, state: int) -> int:
+            calls.append(("set_state", state))
+            return 0
+
+        def disconnect(self) -> None:
+            calls.append(("disconnect", None))
+
+    arm_holder: list[_FakeArm] = []
+
+    def _arm_factory(*args, **kwargs):
+        inst = _FakeArm(*args, **kwargs)
+        arm_holder.append(inst)
+        return inst
+
+    fake_xarm_pkg = types.ModuleType("xarm")
+    fake_wrapper = types.ModuleType("xarm.wrapper")
+    fake_wrapper.XArmAPI = _arm_factory  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "xarm", fake_xarm_pkg)
+    monkeypatch.setitem(sys.modules, "xarm.wrapper", fake_wrapper)
+    monkeypatch.setattr(det_mod.time, "sleep", lambda _s: None)
+
+    args_live = build_arg_parser().parse_args(
+        [
+            "--mode",
+            "live",
+            "--confirm-motion",
+            "--ip",
+            "192.0.2.10",
+            "--expected-sn",
+            "TEST_SN_001",
+            "--out-dir",
+            str(tmp_path / "sn_mismatch"),
+        ]
+    )
+    with pytest.raises(RuntimeError, match="Expected SN TEST_SN_001"):
+        det_mod.run(args_live)
+    assert ("set_state", 4) not in calls
+    assert ("disconnect", None) in calls
+
+    # dry-run with failed detection must write summary.json and exit with RuntimeError (without set_state(4)).
+    calls.clear()
+
+    def _arm_ok(*args, **kwargs):
+        inst = _FakeArm(*args, **kwargs)
+        inst._sn = "TEST_SN_001"
+        return inst
+
+    fake_wrapper.XArmAPI = _arm_ok  # type: ignore[attr-defined]
+
+    class _FakeCam:
+        def __init__(self, *_a, **_kw):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def read_frame(self, align_to_color: bool = True):
+            return None
+
+    monkeypatch.setattr(det_mod, "RealSenseCamera", _FakeCam)
+    monkeypatch.setattr(
+        det_mod.TabletopCubePerceptor,
+        "capture_and_detect",
+        lambda self, cam, t, warmup=3, samples=3: (
+            CubeDetection(valid=False, reason="no red cube candidate found"),
+            np.zeros((2, 2, 3), dtype=np.uint8),
+            np.zeros((2, 2), dtype=np.float32),
+            None,
+        ),
+    )
+    dry_out = tmp_path / "dry_fail"
+    args_dry = build_arg_parser().parse_args(
+        [
+            "--mode",
+            "dry-run",
+            "--ip",
+            "192.0.2.10",
+            "--expected-sn",
+            "TEST_SN_001",
+            "--out-dir",
+            str(dry_out),
+        ]
+    )
+    with pytest.raises(RuntimeError, match="dry-run cube detection failed"):
+        det_mod.run(args_dry)
+    assert ("set_state", 4) not in calls
+    summaries = list(dry_out.glob("*/summary.json"))
+    assert len(summaries) == 1
+    assert json.loads(summaries[0].read_text(encoding="utf-8"))["trials"][0]["status"] == "detect_failed"
+
+
+def test_resolve_d435_color_extrinsic_and_live_verification(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from ufactory.cameras import CameraCalibration, compute_flange_to_optical_cv, save_camera_calibration
+
+    from examples.rl.sim2real_pick_place.box_geometry import (
+        resolve_d435_color_extrinsic,
+        verify_live_d435_calibration,
+    )
+
+    urdf = compose_calibrated_urdf(DEFAULT_EXPECTED_SN)
+    nom_c = compute_flange_to_optical_cv(urdf, "link6", "d435", stream="color")
+    nom_d = compute_flange_to_optical_cv(urdf, "link6", "d435", stream="depth")
+    # Point-transform semantics: P_depth = T_color_to_depth @ P_color  =>  T_c2d = inv(T_flange_depth) @ T_flange_color.
+    t_c2d = np.linalg.inv(nom_d) @ nom_c
+    calib = CameraCalibration(
+        schema_version=1,
+        camera_model="d435",
+        camera_sn="CAM_SN_001",
+        robot_sn="TEST_SN_001",
+        reference_stream="depth",
+        sensor_extrinsics={"color_to_depth": t_c2d},
+        t_flange_optical_cv=nom_d,
+    )
+    calib_path = save_camera_calibration(tmp_path / "d435_depth_ref.yaml", calib)
+    t_resolved, loaded = resolve_d435_color_extrinsic(
+        urdf,
+        calib_path,
+        expected_camera_sn="CAM_SN_001",
+        expected_robot_sn="TEST_SN_001",
+        require_robot_sn=True,
+    )
+    assert loaded is not None
+    np.testing.assert_allclose(t_resolved, nom_c, atol=1e-9)
+
+    # Reverse factory key (depth_to_color) must yield the exact same color extrinsic.
+    t_d2c = np.linalg.inv(nom_c) @ nom_d
+    calib_rev_path = save_camera_calibration(
+        tmp_path / "d435_depth_ref_rev.yaml",
+        CameraCalibration(
+            schema_version=1,
+            camera_model="d435",
+            camera_sn="CAM_SN_001",
+            robot_sn="TEST_SN_001",
+            reference_stream="depth",
+            sensor_extrinsics={"depth_to_color": t_d2c},
+            t_flange_optical_cv=nom_d,
+        ),
+    )
+    t_resolved_rev, _ = resolve_d435_color_extrinsic(
+        urdf,
+        calib_rev_path,
+        expected_camera_sn="CAM_SN_001",
+        expected_robot_sn="TEST_SN_001",
+        require_robot_sn=True,
+    )
+    np.testing.assert_allclose(t_resolved_rev, nom_c, atol=1e-9)
+
+    with pytest.raises(ValueError, match="camera serial"):
+        resolve_d435_color_extrinsic(urdf, calib_path, expected_camera_sn="OTHER_CAM")
+    with pytest.raises(ValueError, match="robot SN"):
+        resolve_d435_color_extrinsic(urdf, calib_path, expected_robot_sn="OTHER_ROBOT")
+
+    no_rsn_path = save_camera_calibration(
+        tmp_path / "d435_no_rsn.yaml",
+        CameraCalibration(
+            schema_version=1,
+            camera_model="d435",
+            camera_sn="CAM_SN_001",
+            robot_sn=None,
+            reference_stream="color",
+            t_flange_optical_cv=nom_c,
+        ),
+    )
+    with pytest.raises(ValueError, match="missing required robot_sn"):
+        resolve_d435_color_extrinsic(urdf, no_rsn_path, expected_robot_sn="TEST_SN_001", require_robot_sn=True)
+
+    # Live camera profile mismatch must fail closed.
+    bad_model_cam = SimpleNamespace(
+        get_calibration_profile=lambda: SimpleNamespace(camera_model="d405", camera_sn="CAM_SN_001")
+    )
+    with pytest.raises(RuntimeError, match="Expected live D435"):
+        verify_live_d435_calibration(bad_model_cam, loaded)
+
+    bad_sn_cam = SimpleNamespace(
+        get_calibration_profile=lambda: SimpleNamespace(camera_model="d435", camera_sn="WRONG_CAM")
+    )
+    with pytest.raises(RuntimeError, match="does not match calibration serial"):
+        verify_live_d435_calibration(bad_sn_cam, loaded)

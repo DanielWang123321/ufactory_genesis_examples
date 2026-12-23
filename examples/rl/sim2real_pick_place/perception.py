@@ -18,15 +18,12 @@ from ufactory.cameras import (
     CameraIntrinsics,
     canonical_genesis_intrinsics,
     compute_canonical_rectify_maps,
-    compute_link_to_frame_transform,
     deproject_pixels,
     genesis_vfov_from_intrinsics,
-    load_camera_calibration,
     project_points,
     rectify_depth,
     rectify_rgb,
 )
-from ufactory.cameras.extrinsics import CameraCalibration
 
 from examples.rl.sim2real_pick_place.box_geometry import (
     DEFAULT_DESK_Z_M,
@@ -34,6 +31,7 @@ from examples.rl.sim2real_pick_place.box_geometry import (
     SPAWN_X_RANGE_M,
     SPAWN_Y_RANGE_M,
     compose_calibrated_urdf,
+    resolve_d435_color_extrinsic,
 )
 
 FloatArray = NDArray[np.float64]
@@ -545,13 +543,7 @@ def replay_directory(
     urdf_path = Path(manifest.get("urdf_path", ""))
     if not urdf_path.is_file():
         urdf_path = compose_calibrated_urdf(manifest.get("sn") or DEFAULT_EXPECTED_SN)
-    t_link6_cam: FloatArray
-    if calib_yaml is not None:
-        calib: CameraCalibration = load_camera_calibration(calib_yaml)
-        assert calib.t_flange_optical_cv is not None
-        t_link6_cam = calib.t_flange_optical_cv
-    else:
-        t_link6_cam = compute_link_to_frame_transform(urdf_path, "link6", "d435_color_optical_frame")
+    t_link6_cam, _ = resolve_d435_color_extrinsic(urdf_path, calib_yaml)
 
     from examples.rl.sim2real_pick_place.box_geometry import build_collision_backend, flange_pose_matrix
 

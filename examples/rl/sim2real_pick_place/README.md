@@ -7,7 +7,7 @@ Force-free Asymmetric PPO (`obs["policy"]`: 33D, `obs["critic"]`: 52D) Sim2Real 
 ## Setup & safety
 
 - Install `pip install -e ".[rl,real]"` for RL training, RealSense D435 capture, and xArm SDK control (see [examples overview](../../README.md)).
-- Before running hardware motion, read the [Sim2Real deployment and safety guide](../../../docs/sim2real_guide.md) and progress strictly through `dry-run` → `air-test --confirm-motion` → `live --confirm-motion`.
+- Before running hardware motion, read the [Sim2Real deployment and safety guide](../../../docs/sim2real_guide.md) (checkpoint manifest/config requirements, calibration binding, stop-on-guard-reject behavior, and proxy-only in-box metrics).
 - Latest results: [Benchmark summary](../../../docs/benchmarks/sim2real_pick_place.md).
 
 ## Commands

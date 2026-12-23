@@ -1,7 +1,7 @@
 """Force-free Asymmetric PPO Sim2Real environment for xArm6 + Gripper G2 box pick-and-place.
 
-Kept strictly decoupled from ``examples.*`` so it can move directly into
-``ufactory_genesis_examples``. The Actor receives only deployable observations
+Kept decoupled from cross-task ``examples.*`` modules (only imports
+``examples.rl.sim2real_pick_place.*``). The Actor receives only deployable observations
 (``obs["policy"]``, 33 dims: zero force/tactile inputs and frozen noisy initial
 cube scan); the Critic receives privileged truth and DR parameters
 (``obs["critic"]``, 52 dims).
@@ -192,7 +192,6 @@ class Sim2RealBoxPickPlaceEnv:
         self.g2_force_percent = float(self.cfg.get("g2_force_percent", 50.0))
         self.carry_j6_clamp_deg = float(self.cfg.get("carry_j6_clamp_deg", 35.0))
         self.success_hold_steps = int(self.cfg.get("success_hold_steps", 5))
-        self.min_lift_above_desk_m = float(self.cfg.get("min_lift_above_desk_m", 0.060))
         self.g2_caught_force_thr_n = float(self.cfg.get("g2_caught_force_threshold_n", 0.5))
         self.g2_caught_gap_min_m = float(self.cfg.get("g2_caught_gap_min_m", 0.015))
         self.g2_caught_gap_max_m = float(self.cfg.get("g2_caught_gap_max_m", 0.042))
@@ -390,7 +389,6 @@ class Sim2RealBoxPickPlaceEnv:
         self.episode_length_buf = torch.zeros(b, device=dev, dtype=torch.long)
         self.total_env_steps = 0
         self.ep_return = torch.zeros(b, device=dev, dtype=dt)
-        self.last_actions = torch.zeros(b, NUM_ACTIONS, device=dev, dtype=dt)
         self.prev_actions = torch.zeros(b, NUM_ACTIONS, device=dev, dtype=dt)
 
         self.ee_setpoint = self._scan_pos_t.clone()
@@ -565,7 +563,6 @@ class Sim2RealBoxPickPlaceEnv:
         self.ee_setpoint[envs_idx] = self.ee_link.get_pos()[envs_idx]
         self.gap_cmd[envs_idx] = self.pre_grasp_gap_m
         self._g2_cmd_fifo[envs_idx] = self.pre_grasp_gap_m
-        self.last_actions[envs_idx] = 0.0
         self.prev_actions[envs_idx] = 0.0
         self.episode_length_buf[envs_idx] = 0
         self.ep_return[envs_idx] = 0.0
@@ -926,14 +923,24 @@ class Sim2RealBoxPickPlaceEnv:
         )
         self.ep_return += reward
         self.prev_actions = actions.clone()
-        self.last_actions = actions.clone()
 
         terminated = success | dropped
         truncated = (self.episode_length_buf >= self.max_episode_length) & (~terminated)
         done = terminated | truncated
         done_idx = done.nonzero(as_tuple=False).squeeze(-1)
 
+        # Capture post-step, pre-reset state so offline audits never mix pre-step poses with reset gap_cmd.
+        step_state = {
+            "q_arm": self.robot.get_dofs_position(self.arm_dof_idx).detach().clone(),
+            "qd_arm": self.robot.get_dofs_velocity(self.arm_dof_idx).detach().clone(),
+            "ee_pos": self.ee_link.get_pos().detach().clone(),
+            "g2_gap_m": meas_gap.detach().clone(),
+            "g2_cmd_m": self.gap_cmd.detach().clone(),
+            "caught": self.g2_caught_bit.detach().clone(),
+        }
+
         extras: dict[str, Any] = {
+            "step_state": step_state,
             "log": {
                 "success_rate": float(success.float().mean().item()),
                 "grasp_rate": float(self.ever_grasped.float().mean().item()),
@@ -943,10 +950,11 @@ class Sim2RealBoxPickPlaceEnv:
                 "box_contact_rate": float(self.robot_box_contact.float().mean().item()),
                 "table_contact_rate": float(self.robot_table_contact.float().mean().item()),
                 "ik_reject_rate": float(ik_reject.float().mean().item()),
-            }
+            },
         }
         if done_idx.numel() > 0:
             extras["terminal"] = {
+                "env_ids": done_idx.detach().clone(),
                 "success": success[done_idx].detach().clone(),
                 "dropped": dropped[done_idx].detach().clone(),
                 "timeout": truncated[done_idx].detach().clone(),

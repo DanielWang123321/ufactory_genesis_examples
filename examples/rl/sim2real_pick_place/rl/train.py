@@ -49,6 +49,10 @@ def main() -> None:
     max_iterations = int(
         args.max_iterations if args.max_iterations is not None else train_cfg["runner"]["max_iterations"]
     )
+    if num_envs < 1:
+        raise SystemExit("--num-envs must be >= 1")
+    if max_iterations < 1:
+        raise SystemExit("--max-iterations must be >= 1")
     train_cfg["seed"] = int(args.seed)
     train_cfg["runner"]["max_iterations"] = max_iterations
 
@@ -87,6 +91,7 @@ def main() -> None:
     resolved_cfg_path = out_dir / "resolved_config.yaml"
     resolved_cfg_path.write_text(yaml.safe_dump(resolved, sort_keys=False), encoding="utf-8")
 
+    saved_paths: set[Path] = set()
     orig_save = runner.save
 
     def _save_with_manifest(path: str, infos: dict[str, Any] | None = None) -> None:
@@ -97,6 +102,7 @@ def main() -> None:
             observation_dim=int(env_cfg.get("num_obs", 33)),
             action_dim=int(env_cfg.get("num_actions", 4)),
         )
+        saved_paths.add(Path(path).resolve())
 
     runner.save = _save_with_manifest  # type: ignore[method-assign]
 
@@ -165,9 +171,11 @@ def main() -> None:
     peak_vram_mb = float(torch.cuda.max_memory_allocated() / (1024.0 * 1024.0)) if torch.cuda.is_available() else 0.0
     iters_per_min = (max_iterations / max(1e-6, train_s)) * 60.0
 
-    # Ensure a final checkpoint always exists even when max_iterations < save_interval.
-    final_ckpt = out_dir / f"model_{max_iterations}.pt"
-    if not final_ckpt.is_file():
+    # Ensure the true final iteration checkpoint is freshly written in this run (including reused out_dir).
+    last_it = getattr(runner, "current_learning_iteration", None)
+    final_iter = int(last_it) if last_it is not None else max(0, max_iterations - 1)
+    final_ckpt = (out_dir / f"model_{final_iter}.pt").resolve()
+    if final_ckpt not in saved_paths:
         runner.save(str(final_ckpt))
 
     summary = {

@@ -186,7 +186,7 @@ def validate_pick_place_contact_force_sensor_config(
         field = f"pick-place contact_force_sensor.{key_str}"
         if key_str in _SCALAR_NONNEGATIVE_SENSOR_FIELDS:
             validated[key_str] = _parse_sensor_float(value, field=field, allow_negative=False)
-        else:
+        elif key_str in _VECTOR3_NONNEGATIVE_SENSOR_FIELDS or key_str in _VECTOR3_SIGNED_SENSOR_FIELDS:
             allow_negative = key_str in _VECTOR3_SIGNED_SENSOR_FIELDS
             if isinstance(value, list | tuple):
                 if len(value) != 3:
@@ -196,6 +196,8 @@ def validate_pick_place_contact_force_sensor_config(
                 ]
             else:
                 validated[key_str] = _parse_sensor_float(value, field=field, allow_negative=allow_negative)
+        else:
+            raise ValueError(f"unsupported pick-place contact_force_sensor field: {key_str}")
 
     delay_val = validated.get("delay")
     jitter_val = validated.get("jitter")

@@ -12,6 +12,13 @@ import numpy as np
 import trimesh
 import yaml
 from numpy.typing import NDArray
+from ufactory.cameras import (
+    CameraCalibration,
+    compute_flange_to_optical_cv,
+    compute_link_to_frame_transform,
+    load_camera_calibration,
+    resolve_stream_extrinsic,
+)
 from ufactory.config import discover_asset_store
 from ufactory.grippers.g2 import (
     G2_LINKAGE_GEOMETRY,
@@ -41,6 +48,9 @@ from ufactory.safety.cartesian import (
 from ufactory.safety.cartesian import (
     check_cartesian_segment_clearance as _core_check_cartesian_segment_clearance,
 )
+from ufactory.safety.cartesian import (
+    clamp_blend_radius_m as clamp_blend_radius_m,
+)
 
 FloatArray = NDArray[np.float64]
 
@@ -63,9 +73,7 @@ RECOMMENDED_COLLISION_SENSITIVITY = 2
 
 # Default high-overview scan pose covering spawn zone and box front rim
 SCAN_FLANGE_POS_M: tuple[float, float, float] = (0.320, 0.000, 0.420)
-DEFAULT_TRANSIT_Z_M = 0.415
 DEFAULT_PREGRASP_ABOVE_CUBE_M = 0.040
-DEFAULT_BLEND_RADIUS_M = 0.035
 DEFAULT_BLEND_RADIUS_MIN_M = 0.035
 DEFAULT_BLEND_RADIUS_MAX_M = 0.100
 DEFAULT_RELEASE_MIN_Z_M = 0.385
@@ -92,7 +100,6 @@ DEFAULT_MOVEL_ACC_MM_S2 = 2500.0
 DEFAULT_EMPTY_SPEED_MM_S = 400.0
 DEFAULT_EMPTY_ACC_MM_S2 = 4000.0
 DEFAULT_MOVEJ_SPEED_RAD_S = 0.7
-G2_FULL_SPEED_MM_S = 225
 G2_DEFAULT_SPEED_MM_S = 112
 # Re-exported from ufactory.grippers.g2 (G2_STATUS_STOPPED, G2_STATUS_MOVING, G2_STATUS_CAUGHT).
 
@@ -628,3 +635,50 @@ def compute_pick_place_heights_m(
         "z_transit_m": z_release_base + air_test_offset_m,
         "z_release_m": z_release_base + air_test_offset_m,
     }
+
+
+def resolve_d435_color_extrinsic(
+    urdf_path: Path,
+    calib_path: Path | None,
+    *,
+    expected_camera_sn: str | None = None,
+    expected_robot_sn: str | None = None,
+    require_robot_sn: bool = False,
+) -> tuple[FloatArray, CameraCalibration | None]:
+    """Resolve ``T_link6_color_optical_cv`` from CAD or a validated D435 calibration YAML."""
+    if calib_path is None:
+        return compute_link_to_frame_transform(urdf_path, "link6", "d435_color_optical_frame"), None
+    calib = load_camera_calibration(
+        calib_path,
+        expected_camera="d435",
+        expected_serial=expected_camera_sn,
+        expected_robot_sn=expected_robot_sn,
+        require_robot_sn=require_robot_sn,
+    )
+    if calib.t_flange_optical_cv is None:
+        raise RuntimeError(f"Camera calibration {calib_path} missing hand-eye transform T_flange_optical_cv")
+    nominal_by_stream = {
+        stream: compute_flange_to_optical_cv(urdf_path, "link6", "d435", stream=stream)
+        for stream in ("color", "depth", "infra2")
+    }
+    return resolve_stream_extrinsic(calib, "color", nominal_by_stream), calib
+
+
+def verify_live_d435_calibration(
+    cam: Any,
+    calib: CameraCalibration | None,
+    *,
+    expected_camera_sn: str | None = None,
+) -> None:
+    """Confirm an opened camera reports D435 and matches the bound calibration / expected serial."""
+    get_profile = getattr(cam, "get_calibration_profile", None)
+    if not callable(get_profile):
+        return
+    live_prof = get_profile()
+    if str(getattr(live_prof, "camera_model", "")) != "d435":
+        raise RuntimeError(f"Expected live D435 camera, got {getattr(live_prof, 'camera_model', None)!r}")
+    live_sn = str(getattr(live_prof, "camera_sn", "")).strip()
+    if calib is not None and live_sn != calib.camera_sn:
+        raise RuntimeError(f"Live D435 serial {live_sn!r} does not match calibration serial {calib.camera_sn!r}")
+    if expected_camera_sn is not None and live_sn != str(expected_camera_sn).strip():
+        raise RuntimeError(f"Live D435 serial {live_sn!r} does not match expected serial {expected_camera_sn!r}")

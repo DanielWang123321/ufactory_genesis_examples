@@ -251,3 +251,22 @@ def test_pick_place_provenance_matches_runtime_contract_keys(tmp_path: Path) -> 
         json.dumps(expected_contract, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
     assert prov["runtime_env_contract_sha256"] == expected_hash
+
+
+def test_pick_place_provenance_sources_include_custom_recipe_and_runtime_sources(tmp_path: Path) -> None:
+    import ufactory
+    from ufactory.config import discover_asset_store, resolve_runtime_config_sources
+
+    from examples.rl.pick_place.train import _provenance_sources
+
+    custom_recipe = tmp_path / "custom_recipe.yaml"
+    custom_recipe.write_text(GRASP_RECIPE.read_text(encoding="utf-8"), encoding="utf-8")
+    runtime_cfg = load_pick_place_rl_runtime_config("xarm6")
+    sources = _provenance_sources(
+        Path(ufactory.__file__).resolve().parent,
+        recipe_path=custom_recipe,
+        runtime_config=runtime_cfg,
+    )
+    assert custom_recipe.resolve() in sources
+    for rt_src in resolve_runtime_config_sources(runtime_cfg, discover_asset_store()):
+        assert rt_src.resolve() in sources

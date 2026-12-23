@@ -26,6 +26,7 @@ configure_runtime()
 import genesis as gs
 import torch
 import ufactory
+from ufactory.config import discover_asset_store, resolve_runtime_config_sources
 from ufactory.robots.paths import robot_urdf
 from ufactory.simulation.compat import require_genesis_runtime
 from ufactory.training import (
@@ -115,14 +116,19 @@ def _recent_training_stable(log_dir: Path, window: int = 15) -> bool:
     return mean_sr >= 0.88 and mean_col_press <= 0.035
 
 
-def _provenance_sources(ufactory_pkg_root: Path) -> list[Path]:
-    return [
+def _provenance_sources(
+    ufactory_pkg_root: Path,
+    *,
+    recipe_path: Path,
+    runtime_config: Any,
+) -> list[Path]:
+    sources = [
         Path(__file__).resolve(),
         Path(__file__).with_name("env.py"),
         Path(__file__).with_name("metrics.py"),
         Path(__file__).with_name("runtime.py"),
         Path(__file__).with_name("evaluate.py"),
-        Path(__file__).with_name("recipe.yaml"),
+        recipe_path.resolve(),
         Path(__file__).with_name("config.py"),
         ufactory_pkg_root / "simulation/__init__.py",
         ufactory_pkg_root / "simulation/compat.py",
@@ -143,6 +149,8 @@ def _provenance_sources(ufactory_pkg_root: Path) -> list[Path]:
         ufactory_pkg_root / "training/train_config.py",
         Path(robot_urdf(PICK_PLACE_ROBOT, PICK_PLACE_URDF)),
     ]
+    sources.extend(resolve_runtime_config_sources(runtime_config, discover_asset_store()))
+    return list(dict.fromkeys(p.resolve() for p in sources))
 
 
 def main() -> None:
@@ -311,7 +319,11 @@ def main() -> None:
     write_run_provenance(
         log_dir / "provenance.json",
         training_config=training_config,
-        source_paths=_provenance_sources(ufactory_pkg_root),
+        source_paths=_provenance_sources(
+            ufactory_pkg_root,
+            recipe_path=args.recipe,
+            runtime_config=runtime_config,
+        ),
         runtime_env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
     )
 
