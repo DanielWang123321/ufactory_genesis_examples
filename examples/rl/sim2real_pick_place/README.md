@@ -2,6 +2,14 @@
 
 Force-free Asymmetric PPO (`obs["policy"]`: 33D, `obs["critic"]`: 52D) Sim2Real pick-and-place into a fixed `300×200×150 mm` box at `(300, 300) mm`, alongside the Stage A deterministic D435 baseline.
 
+[中文说明](README_zh.md) · [RL examples](../README.md) · [Previous: Pick & Place](../pick_place/README.md)
+
+## Setup & safety
+
+- Install `pip install -e ".[rl,real]"` for RL training, RealSense D435 capture, and xArm SDK control (see [examples overview](../../README.md)).
+- Before running hardware motion, read the [Sim2Real deployment and safety guide](../../../docs/sim2real_guide.md) and progress strictly through `dry-run` → `air-test --confirm-motion` → `live --confirm-motion`.
+- Latest results: [Benchmark summary](../../../docs/benchmarks/sim2real_pick_place.md).
+
 ## Commands
 
 ```bash

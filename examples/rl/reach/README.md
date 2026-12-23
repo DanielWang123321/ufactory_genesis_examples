@@ -197,12 +197,13 @@ python -m examples.rl.reach.visualize \
 | File | Description |
 |---|---|
 | `recipe.yaml` | Number of parallel environments, reward weights, PPO hyperparameters |
-| `assets/configs/runtime/tasks/reach.yaml` | Shared task parameters: control period, episode length, success distance, action scaling, default target workspace (with `250 Hz` / `substeps = 2` firmware servo stepping) |
-| `assets/configs/runtime/tasks/robots/*_reach.yaml` | Per-robot bare-arm URDF and initial joint pose; `lite6` also sets a smaller target workspace |
+| `assets/configs/runtime/tasks/reach.yaml` | Shared task parameters resolved from the installed `ufactory-genesis` asset store (not local to this repo): control period, episode length, success distance, action scaling, default target workspace (with `250 Hz` / `substeps = 2` firmware servo stepping) |
+| `assets/configs/runtime/tasks/robots/*_reach.yaml` | Per-robot bare-arm URDF and initial joint pose resolved from `ufactory-genesis`; `lite6` also sets a smaller target workspace |
+| `config.py`, `evaluation.py`, `logic.py`, `runtime.py` | Local task configuration, evaluation/selection helpers, reward/termination logic, and cache/backend runtime setup |
 | `env.py` | Training and evaluation environment: state initialization, action execution, rewards and episode metrics |
 | `realtime_env.py`, `realtime_viewer.py` | Real-time inference: reuses the training environment with its own scene layout, success hold and real-time stepping |
 | `train.py`, `evaluate.py`, `visualize.py`, `run_experiments.py` | Command-line entry points |
 
 - Use `--recipe` and `--runtime-config` to specify custom files.
 - Checkpoint loading verifies the task configuration and action contract; retrain after changing the task configuration.
-- Training logs, checkpoint manifests and cache setup share the `ufactory/training` implementation with Pick & Place.
+- Training logs, checkpoint manifests and cache setup share the `ufactory.training` framework layer from `ufactory-genesis` with Pick & Place.

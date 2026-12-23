@@ -24,16 +24,21 @@ pip install -e ".[rl,real]"
 pip install -e ".[rl,dev]"
 ```
 
+- **Prerequisite (`ufactory-genesis>=0.4.1.dev0`)**: before `0.4.1` is published on PyPI, install `ufactory-genesis` from a local source checkout first (for example `pip install -e ../ufactory_genesis`). Full-scale training recommends Linux + NVIDIA GPU; simulation RL examples (`Reach`, `Pick & Place`) also support explicit `--backend cpu`.
 - **Why `rsl-rl-lib>=5.5.0,<7`**: `5.5.0+` drops the hard `torchvision` dependency (reducing version conflicts with pre-installed `torch`), both `5.5.x` and `6.x` are validated (including strict loading of 5.x checkpoints on `6.1.0`), and `<7` guards against future major breaking changes.
 - **No large artifacts in Git**: checkpoints (`.pt`, `.zip`), videos (`.mp4`), captures (`.npz`), and logs write under `outputs/` (gitignored).
 
 ## Reinforcement learning examples
 
-See the [examples overview](examples/README.md) and [RL index](examples/rl/README.md) for the full progression.
+[![Reach evaluation demo](https://i.ytimg.com/vi/FRZopwFl-aM/maxresdefault.jpg)](https://youtu.be/FRZopwFl-aM)
+
+See the [examples overview](examples/README.md) and [RL index](examples/rl/README.md) for the full progression. Pretrained Reach and Pick & Place checkpoints are hosted on Hugging Face ([`UFACTORY-Developer/ufactory_genesis_rl`](https://huggingface.co/UFACTORY-Developer/ufactory_genesis_rl)).
 
 1. **[Reach — target reaching](examples/rl/reach/README.md)**: bare-arm end-effector reaching (`xarm5`, `xarm6`, `xarm7`, `uf850`, `lite6`) with `< 5 mm` success distance (RSL-RL PPO and SB3 PPO/SAC).
 2. **[Pick & Place — tabletop](examples/rl/pick_place/README.md)**: xArm6 + Gripper G2 tabletop cube grasping and placing (`g2_calibrated_v1`, v5 contract).
 3. **[Sim2Real Pick & Place — box packing](examples/rl/sim2real_pick_place/README.md)**: xArm6 + Gripper G2 + RealSense D435 force-free Asymmetric PPO (`obs["policy"]` 33D / `obs["critic"]` 52D) with Stage A deterministic baseline and staged hardware runner.
+
+> Real-robot Sim2Real runs must progress strictly through `dry-run` → `air-test --confirm-motion` → `live --confirm-motion` with no automatic error clearing; see [docs/sim2real_guide.md](docs/sim2real_guide.md) and [SECURITY.md](SECURITY.md).
 
 ## Quick checks
 

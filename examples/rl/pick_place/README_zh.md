@@ -115,4 +115,4 @@ python -m examples.rl.pick_place.visualize \
 
 `-e` 指定 `outputs/rl/pick_place/` 下的实验名（仅适用于 `train.py` 与 `visualize.py`，`visualize.py` 按 `model_best` → `model_final` → 最新 `model_*` 顺序查找 `.pt` / SB3 `.zip`）；也可使用 `--checkpoint` 显式指定检查点文件。`--headless` 无需桌面窗口，`--record` 指定 MP4 输出路径。检查点、`config.yaml` 与对应的 `*.checkpoint_manifest.json` 须放在同一目录；若清单声明了归一化统计文件（`vec_normalize_file`），还须同时提供同目录对应的 `*.vec_normalize.json` 并通过 SHA-256 哈希校验（Pick & Place 默认配方关闭归一化，自定义配方启用时生效）。
 
-单独运行 `train`、`evaluate` 或 `visualize` 时，可用 `--recipe`、`--runtime-config` 指定训练配方和场景配置。检查点会校验配置；修改任务配置后需重新训练。
+单独运行 `train`、`evaluate` 或 `visualize` 时，可用 `--recipe`、`--runtime-config` 指定训练配方和场景配置。检查点会校验配置；修改任务配置后需重新训练。本任务使用 `g2_calibrated_v1` 物理配置与 `v5` 动作契约（`cartesian_and_g2_gap_delta_v5`），任务配置、评估指标与运行时辅助函数位于本地 `config.py`、`metrics.py` 与 `runtime.py`，通用训练与校验复用 `ufactory.training`。
