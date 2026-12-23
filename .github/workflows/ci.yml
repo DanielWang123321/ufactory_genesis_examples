@@ -35,6 +35,15 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
+      - name: Install headless EGL libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libegl1 \
+            libegl-mesa0 \
+            libgl1 \
+            libgl1-mesa-dri \
+            libglu1-mesa
       - name: Install dependencies
         env:
           # Pre-0.4.1 release: install companion ufactory-genesis 0.4.1.dev0 source
