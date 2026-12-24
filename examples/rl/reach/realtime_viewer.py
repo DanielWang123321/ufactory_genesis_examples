@@ -127,13 +127,9 @@ def warmup(env, policy, *, steps: int = 3) -> None:
 
 
 def set_viewer_save_directory(window: Any, save_directory: Path | str) -> None:
-    """Configure viewer screenshot/video directory across Genesis 1.4.2–1.5.1+."""
-    path_str = str(save_directory)
-    viewer_flags = getattr(window, "viewer_flags", None)
-    if isinstance(viewer_flags, dict):
-        viewer_flags["save_directory"] = path_str
-    elif hasattr(window, "_save_directory"):
-        window._save_directory = path_str
+    """Configure viewer screenshot/video directory for Genesis 1.5.1+."""
+    if hasattr(window, "_save_directory"):
+        window._save_directory = str(save_directory)
 
 
 def start_viewer(env):

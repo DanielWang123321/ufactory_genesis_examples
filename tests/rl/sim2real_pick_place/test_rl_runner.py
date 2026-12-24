@@ -58,8 +58,8 @@ def test_runner_and_audit_no_examples_or_fault_clear_calls() -> None:
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
-                    if alias.name == "scipy" or alias.name.startswith("scipy."):
-                        violations.append(f"{path.name}:{node.lineno}: forbidden scipy import {alias.name}")
+                    if alias.name in {"scipy", "trimesh"} or alias.name.startswith(("scipy.", "trimesh.")):
+                        violations.append(f"{path.name}:{node.lineno}: forbidden dependency import {alias.name}")
                     if (
                         alias.name == "dev"
                         or alias.name.startswith("dev.")
@@ -73,8 +73,8 @@ def test_runner_and_audit_no_examples_or_fault_clear_calls() -> None:
                         violations.append(f"{path.name}:{node.lineno}: import {alias.name}")
             elif isinstance(node, ast.ImportFrom):
                 mod = node.module or ""
-                if mod == "scipy" or mod.startswith("scipy."):
-                    violations.append(f"{path.name}:{node.lineno}: forbidden scipy from-import {mod}")
+                if mod in {"scipy", "trimesh"} or mod.startswith(("scipy.", "trimesh.")):
+                    violations.append(f"{path.name}:{node.lineno}: forbidden dependency from-import {mod}")
                 if mod == "dev" or mod.startswith("dev.") or mod.startswith("genesis") and path.name == "rl_runner.py":
                     violations.append(f"{path.name}:{node.lineno}: from {mod}")
                 elif mod.startswith("examples") and not mod.startswith("examples.rl.sim2real_pick_place"):
@@ -2177,7 +2177,10 @@ def test_p1_7_unified_min_clearance_validates_nan_and_negative() -> None:
     class _StubBackend:
         def __init__(self, dist_m: float):
             self._dist_m = dist_m
+            self.mujoco = backend.mujoco
             self.model = backend.model
+            self.data = backend.data
+            self.full_q = backend.full_q
 
         def body_pose_in_base(self, link: str, q: np.ndarray):
             return backend.body_pose_in_base(link, q)

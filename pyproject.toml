@@ -23,7 +23,6 @@ dependencies = [
     "ufactory-genesis>=0.4.1.dev0",
     "numpy>=1.26",
     "pyyaml>=6.0",
-    "trimesh>=4.8.2",
 ]
 classifiers = [
     "Development Status :: 3 - Alpha",
@@ -115,8 +114,6 @@ module = [
     "tensordict.*",
     "torch",
     "torch.*",
-    "trimesh",
-    "trimesh.*",
     "xarm.*",
 ]
 ignore_missing_imports = true

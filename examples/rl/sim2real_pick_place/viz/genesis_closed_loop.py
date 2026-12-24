@@ -12,7 +12,6 @@ import argparse
 import json
 import math
 import time
-import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -24,6 +23,7 @@ import torch
 from numpy.typing import NDArray
 from ufactory.config import load_runtime_config
 from ufactory.grippers.g2 import G2_LINKAGE_GEOMETRY, gripper_g2_gap_m_to_sim_drive
+from ufactory.kinematics.orientation import quat_wxyz_to_rotation, wrap_angle_deg
 from ufactory.manipulation.packaging.scene import (
     BLOCK_COLOR,
     CARDBOARD_COLOR,
@@ -32,6 +32,7 @@ from ufactory.manipulation.packaging.scene import (
     TABLE_TOP_COLOR,
     color_rough,
 )
+from ufactory.robots.runtime import get_robot_runtime_profile
 from ufactory.simulation import (
     JointServoDrive,
     add_contact_force_sensor,
@@ -44,7 +45,7 @@ from ufactory.simulation import (
 )
 from ufactory.simulation.collision import apply_collision_geometry_filters
 from ufactory.simulation.g2_adapter import G2GenesisController, configure_g2_drive
-from ufactory.trajectory.scene import OBJ_FRICTION
+from ufactory.trajectory.scene import OBJ_FRICTION, gripper_dof_multipliers
 from ufactory.visualization.glb import glb_pbr_surfaces, glb_view_surface
 from ufactory.visualization.viewer import prime_visual_states, start_deferred_viewer
 
@@ -71,10 +72,6 @@ G2_OPEN_S = 0.83
 Q_SEED_SCAN = np.radians([-0.73, -31.61, -42.31, 0.33, 74.12, -0.32]).astype(np.float64)
 
 
-def _wrap180(deg: float) -> float:
-    return (float(deg) + 180.0) % 360.0 - 180.0
-
-
 def _build_blended_chain(
     waypoints_m: list[tuple[float, float, float]],
     yaws_deg: list[float],
@@ -93,7 +90,7 @@ def _build_blended_chain(
     def _add_line(p0: FloatArray, p1: FloatArray, y0: float, y1: float, vlim: float) -> None:
         dist = float(np.linalg.norm(p1 - p0))
         steps = max(2, int(math.ceil(dist / 0.004)))
-        dy = _wrap180(y1 - y0)
+        dy = wrap_angle_deg(y1 - y0)
         start_idx = 0 if not pieces else 1
         for i in range(start_idx, steps + 1):
             u = i / steps
@@ -110,8 +107,8 @@ def _build_blended_chain(
     ) -> None:
         arc_est = float(np.linalg.norm(p_c - p_in) + np.linalg.norm(p_out - p_c))
         steps = max(6, int(math.ceil(arc_est / 0.003)))
-        dy_in = _wrap180(y_in - y_c)
-        dy_out = _wrap180(y_out - y_c)
+        dy_in = wrap_angle_deg(y_in - y_c)
+        dy_out = wrap_angle_deg(y_out - y_c)
         start_idx = 0 if not pieces else 1
         for i in range(start_idx, steps + 1):
             u = i / steps
@@ -135,8 +132,8 @@ def _build_blended_chain(
         r_eff = min(max(0.0, float(radii_m[i - 1])), 0.45 * din, 0.45 * dout)
         t_in = pts[i] - r_eff * uin
         t_out = pts[i] + r_eff * uout
-        dy_in = _wrap180(yaws_deg[i] - yaws_deg[i - 1])
-        dy_out = _wrap180(yaws_deg[i + 1] - yaws_deg[i])
+        dy_in = wrap_angle_deg(yaws_deg[i] - yaws_deg[i - 1])
+        dy_out = wrap_angle_deg(yaws_deg[i + 1] - yaws_deg[i])
         y_in = yaws_deg[i] - (r_eff / max(din, 1e-9)) * dy_in
         y_out = yaws_deg[i] + (r_eff / max(dout, 1e-9)) * dy_out
         cos_theta = float(np.clip(np.dot(uin, uout), -1.0, 1.0))
@@ -187,7 +184,7 @@ def _build_blended_chain(
     yaw_unwrap = np.zeros(m, dtype=np.float64)
     yaw_unwrap[0] = pieces[0][1]
     for i in range(1, m):
-        yaw_unwrap[i] = yaw_unwrap[i - 1] + _wrap180(pieces[i][1] - pieces[i - 1][1])
+        yaw_unwrap[i] = yaw_unwrap[i - 1] + wrap_angle_deg(pieces[i][1] - pieces[i - 1][1])
     n_out = max(2, int(math.ceil(total_t / dt_s)))
     sample_ts = np.linspace(0.0, total_t, n_out + 1)
     samples: list[tuple[float, FloatArray, float, float]] = []
@@ -200,17 +197,6 @@ def _build_blended_chain(
         spd = float((1.0 - u) * v[idx] + u * v[idx + 1])
         samples.append((float(ts), pos, yaw, spd))
     return samples, total_len
-
-
-def _parse_gripper_joint_multipliers(urdf_path: Path) -> list[tuple[str, float]]:
-    root = ET.parse(urdf_path).getroot()
-    out: list[tuple[str, float]] = [("drive_joint", 1.0)]
-    for j in root.findall("joint"):
-        name = j.attrib.get("name", "")
-        mimic = j.find("mimic")
-        if mimic is not None and mimic.attrib.get("joint") == "drive_joint":
-            out.append((name, float(mimic.attrib.get("multiplier", "1.0"))))
-    return out
 
 
 def _draw_tier_curve_in_genesis(
@@ -252,18 +238,6 @@ CASES: tuple[PhysicsCase, ...] = (
 def _quat_yaw_wxyz(yaw_deg: float) -> list[float]:
     half = 0.5 * math.radians(float(yaw_deg))
     return [math.cos(half), 0.0, 0.0, math.sin(half)]
-
-
-def _quat_rotmat_wxyz(q: NDArray[np.floating[Any]]) -> FloatArray:
-    w, x, y, z = [float(v) for v in q.reshape(-1)[:4]]
-    return np.array(
-        [
-            [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - z * w), 2.0 * (x * z + y * w)],
-            [2.0 * (x * y + z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - x * w)],
-            [2.0 * (x * z - y * w), 2.0 * (y * z + x * w), 1.0 - 2.0 * (x * x + y * y)],
-        ],
-        dtype=np.float64,
-    )
 
 
 def _tensor_vec3(val: Any) -> FloatArray:
@@ -326,7 +300,7 @@ def _compile_case_trajectory(
             y_entry = 0.105
             t_e = (y_entry - cy) / (by - cy)
             pos_e = (cx + t_e * (bx - cx), y_entry, z_rel)
-            yaw_e = aligned_yaw + t_e * _wrap180(box_yaw - aligned_yaw)
+            yaw_e = aligned_yaw + t_e * wrap_angle_deg(box_yaw - aligned_yaw)
             carry_pts = [pos_grasp, pos_cl, pos_e, pos_rel]
             carry_yaws = [aligned_yaw, aligned_yaw, yaw_e, box_yaw]
             carry_rads = [0.020, 0.035]
@@ -543,14 +517,15 @@ def run_closed_loop(out_dir: Path, *, show_viewer: bool = False) -> dict[str, An
     configure_g2_mimic_constraints(robot)
 
     arm_dof_idx = [robot.get_joint(n).dofs_idx_local[0] for n in JOINT_NAMES_6]
-    grip_mults = _parse_gripper_joint_multipliers(urdf_path)
-    grip_dof_idx = [robot.get_joint(n).dofs_idx_local[0] for n, _ in grip_mults]
     open_drive = G2_LINKAGE_GEOMETRY.drive_for_gap_m(0.084)
 
     JointServoDrive.configure_entity(robot, arm_dof_idx, runtime_profile=config)
     left_finger.set_friction(float(FINGER_FRICTION_MU))
     right_finger.set_friction(float(FINGER_FRICTION_MU))
-    configure_g2_drive(robot, damping=config.gripper.damping, frictionloss=config.gripper.frictionloss)
+    _, grip_dof_idx = configure_g2_drive(
+        robot, damping=config.gripper.damping, frictionloss=config.gripper.frictionloss
+    )
+    grip_mults = gripper_dof_multipliers(get_robot_runtime_profile("xarm6", gripper="gripper_g2").gripper)
     cube.set_friction(float(OBJ_FRICTION))
     cube.set_links_mass(torch.tensor([spec.cube_mass_kg], device=gs.device, dtype=gs.tc_float))
 
@@ -568,7 +543,7 @@ def run_closed_loop(out_dir: Path, *, show_viewer: bool = False) -> dict[str, An
     def _reset_world(q_scan: FloatArray, cube_xy: tuple[float, float], cube_yaw_deg: float) -> None:
         q_arm_t = torch.tensor(q_scan, device=gs.device, dtype=gs.tc_float)
         robot.set_dofs_position(q_arm_t, arm_dof_idx)
-        q_grip_t = torch.tensor([open_drive * m for _, m in grip_mults], device=gs.device, dtype=gs.tc_float)
+        q_grip_t = torch.tensor([open_drive * m for m in grip_mults], device=gs.device, dtype=gs.tc_float)
         robot.set_dofs_position(q_grip_t, grip_dof_idx)
         robot.zero_all_dofs_velocity()
         reset_arm_servo(arm_servo, q_arm_t.unsqueeze(0))
@@ -679,7 +654,7 @@ def run_closed_loop(out_dir: Path, *, show_viewer: bool = False) -> dict[str, An
                     if i >= n_s // 2:
                         carry_mid_captured = True
                     l6_p = _tensor_vec3(link6.get_pos())
-                    l6_r = _quat_rotmat_wxyz(_tensor_vec4(link6.get_quat()))
+                    l6_r = quat_wxyz_to_rotation(_tensor_vec4(link6.get_quat()))
                     c_p = _tensor_vec3(cube.get_pos())
                     carry_ee_errs.append(float(np.linalg.norm(l6_p - p_f[i])) * 1000.0)
                     if p_rel_0 is not None:
@@ -742,7 +717,7 @@ def run_closed_loop(out_dir: Path, *, show_viewer: bool = False) -> dict[str, An
         g2_close_s = _wait_g2(22.0, 50.0, 35.0, "close")
         hold_gap_mm = g2.gap_mm()
         l6_p0 = _tensor_vec3(link6.get_pos())
-        l6_r0 = _quat_rotmat_wxyz(_tensor_vec4(link6.get_quat()))
+        l6_r0 = quat_wxyz_to_rotation(_tensor_vec4(link6.get_quat()))
         p_rel_0 = l6_r0.T @ (_tensor_vec3(cube.get_pos()) - l6_p0)
 
         t_carry = _run_seg("carry", track_carry=True)

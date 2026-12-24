@@ -35,6 +35,7 @@ from ufactory.hardware.xarm import (
     disable_modbus_baud_autocheck,
     prepare_arm_for_motion,
 )
+from ufactory.kinematics.orientation import wrap_angle_deg
 from ufactory.safety.adapters.mujoco import MujocoCollisionBackend
 
 from examples.rl.sim2real_pick_place.box_geometry import (
@@ -158,10 +159,6 @@ def is_spawn_zone_cleared(
     return False, "cube_still_in_spawn_zone"
 
 
-def _wrap180_deg(angle_deg: float) -> float:
-    return (float(angle_deg) + 180.0) % 360.0 - 180.0
-
-
 def cable_safe_scheduled_yaw_deg(
     target_xy_m: tuple[float, float] | FloatArray,
     aligned_yaw_deg: float,
@@ -175,8 +172,8 @@ def cable_safe_scheduled_yaw_deg(
     tx, ty = float(target_xy_m[0]), float(target_xy_m[1])
     j1_deg = math.degrees(math.atan2(ty, tx))
     t = max(0.0, min(1.0, (ty - float(spawn_y_max_m)) / max(1e-6, float(box_cy_m) - float(spawn_y_max_m))))
-    yaw_raw = float(aligned_yaw_deg) + t * _wrap180_deg(float(box_yaw_deg) - float(aligned_yaw_deg))
-    j6_clamped = max(-float(max_abs_j6_deg), min(float(max_abs_j6_deg), _wrap180_deg(j1_deg - yaw_raw)))
+    yaw_raw = float(aligned_yaw_deg) + t * wrap_angle_deg(float(box_yaw_deg) - float(aligned_yaw_deg))
+    j6_clamped = max(-float(max_abs_j6_deg), min(float(max_abs_j6_deg), wrap_angle_deg(j1_deg - yaw_raw)))
     return j1_deg - j6_clamped
 
 

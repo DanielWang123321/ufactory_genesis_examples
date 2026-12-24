@@ -247,14 +247,14 @@ def test_tracked_files_contain_no_real_serials_or_lab_ips() -> None:
     assert not hits, "\n".join(hits)
 
 
-def test_pyproject_declares_recipe_package_data_and_zero_scipy_dep() -> None:
+def test_pyproject_declares_recipe_package_data_and_no_unused_deps() -> None:
     import tomllib
 
     from packaging.requirements import Requirement
 
     pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    deps = [Requirement(spec).name.lower() for spec in pyproject["project"]["dependencies"]]
-    assert "scipy" not in deps
+    deps = {Requirement(spec).name.lower() for spec in pyproject["project"]["dependencies"]}
+    assert {"scipy", "trimesh", "pin", "pinocchio", "coal", "hpp-fcl", "ikpy"}.isdisjoint(deps)
     pkg_data = pyproject["tool"]["setuptools"]["package-data"]
     assert pkg_data["examples.rl.reach"] == ["recipe.yaml"]
     assert pkg_data["examples.rl.pick_place"] == ["recipe.yaml"]

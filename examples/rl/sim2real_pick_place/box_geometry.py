@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import math
-import xml.etree.ElementTree as ET
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import numpy as np
-import trimesh
 import yaml
 from numpy.typing import NDArray
 from ufactory.cameras import (
@@ -60,9 +59,6 @@ DEFAULT_EXPECTED_SN: str | None = None
 DEFAULT_CAMERA_SN: str | None = None
 DEFAULT_KINEMATICS_YAML: Path | None = None
 DEFAULT_PACKAGING_YAML = _ASSET_STORE.require("assets/configs/runtime/tasks/packaging_showcase.yaml")
-DEFAULT_G2_PAD_STL = _ASSET_STORE.require(
-    "assets/urdf/end_effectors/gripper_g2/meshes/collision/g2_left_finger_col_00.stl"
-)
 
 JOINT_NAMES_6: tuple[str, ...] = ("joint1", "joint2", "joint3", "joint4", "joint5", "joint6")
 
@@ -196,44 +192,21 @@ class BoxTaskSpec:
         return obstacles
 
 
-def _pad_stl_max_z_m(stl_path: Path = DEFAULT_G2_PAD_STL) -> float:
-    mesh = trimesh.load_mesh(stl_path)
-    return float(np.asarray(mesh.vertices, dtype=np.float64)[:, 2].max())
-
-
 def _urdf_drive_joint_z_from_link6(urdf_path: Path) -> float:
-    root = ET.parse(urdf_path).getroot()
-    joints_by_child = {}
-    for j in root.findall("joint"):
-        c = j.find("child")
-        if c is not None:
-            joints_by_child[c.attrib["link"]] = j
-    z = 0.0
-    cur = "left_outer_knuckle"
-    while cur != "link6":
-        j = joints_by_child[cur]
-        orig = j.find("origin")
-        if orig is not None:
-            xyz = orig.attrib.get("xyz", "0 0 0").split()
-            z += float(xyz[2])
-        p = j.find("parent")
-        if p is None:
-            raise ValueError(f"Broken chain at {cur!r} in {urdf_path}")
-        cur = p.attrib["link"]
-    return z
+    base_z = float(compute_link_to_frame_transform(urdf_path, "link6", "xarm_gripper_base_link")[2, 3])
+    return base_z + G2_LINKAGE_GEOMETRY.base_joint_z_m
 
 
 def g2_pad_heights_below_link6_m(
     gap_m: float,
     *,
-    drive_z_from_link6_m: float = 0.0606 + CAMERA_STAND_THICKNESS_M,
-    pad_stl_path: Path = DEFAULT_G2_PAD_STL,
+    drive_z_from_link6_m: float = G2_LINKAGE_GEOMETRY.base_joint_z_m + CAMERA_STAND_THICKNESS_M,
 ) -> tuple[float, float]:
     """Return ``(pad_center_below_link6_m, pad_tip_below_link6_m)`` for a parallel G2 gap."""
     q = G2_LINKAGE_GEOMETRY.drive_for_gap_m(gap_m)
     fj_z = G2_LINKAGE_GEOMETRY.finger_joint_z_m * math.cos(q) + G2_LINKAGE_GEOMETRY.finger_joint_y_m * math.sin(q)
     pad_ctr = drive_z_from_link6_m + fj_z + G2_LINKAGE_GEOMETRY.pad_center_z_m
-    pad_tip = drive_z_from_link6_m + fj_z + _pad_stl_max_z_m(pad_stl_path)
+    pad_tip = drive_z_from_link6_m + fj_z + G2_LINKAGE_GEOMETRY.pad_tip_z_m
     return pad_ctr, pad_tip
 
 
@@ -421,35 +394,7 @@ def solve_symmetric_aligned_ik(
     return q, pe, re, yaw
 
 
-@dataclass(frozen=True)
-class SegmentPreflight:
-    label: str
-    max_dq_deg: float
-    min_flange_z_mm: float
-    min_dist_mm: float
-    closest_pair: str
-    environment: bool
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "label": self.label,
-            "max_dq_deg": round(self.max_dq_deg, 2),
-            "min_flange_z_mm": round(self.min_flange_z_mm, 2),
-            "min_dist_mm": round(self.min_dist_mm, 2),
-            "closest_pair": self.closest_pair,
-            "environment": self.environment,
-        }
-
-
-def _to_segment_preflight(res: CartesianPreflightResult) -> SegmentPreflight:
-    return SegmentPreflight(
-        label=res.label,
-        max_dq_deg=res.max_dq_deg,
-        min_flange_z_mm=res.min_ee_z_mm,
-        min_dist_mm=res.min_dist_mm,
-        closest_pair=res.closest_pair,
-        environment=res.environment,
-    )
+SegmentPreflight = CartesianPreflightResult
 
 
 def check_segment_clearance(
@@ -461,7 +406,7 @@ def check_segment_clearance(
     samples: int = INTERP_SAMPLES_PER_SEG,
     min_clearance_m: float = MIN_COLLISION_CLEARANCE_M,
     max_step_dq_deg: float = 95.0,
-) -> SegmentPreflight:
+) -> CartesianPreflightResult:
     """Fail-closed linear joint-space collision and step-jump preflight."""
     q0 = np.asarray(q_start, dtype=np.float64)
     q1 = np.asarray(q_end, dtype=np.float64)
@@ -494,10 +439,10 @@ def check_segment_clearance(
                 f"{res.min_distance_m * 1000:.1f} mm < {min_clearance_m * 1000:.1f} mm "
                 f"({res.link_a}<->{res.link_b}, env={res.environment})"
             )
-    return SegmentPreflight(
+    return CartesianPreflightResult(
         label=label,
         max_dq_deg=max_dq_deg,
-        min_flange_z_mm=min_flange_z * 1000.0,
+        min_ee_z_mm=min_flange_z * 1000.0,
         min_dist_mm=min_dist * 1000.0,
         closest_pair=closest_pair,
         environment=closest_env,
@@ -518,7 +463,8 @@ def check_cartesian_segment_clearance(
     max_step_deg: float = 20.0,
     max_abs_j6_deg: float = 52.0,
     max_abs_j4_deg: float = MAX_ABS_J4_DEG,
-) -> SegmentPreflight:
+    gripper_drives: Sequence[float | None] | None = None,
+) -> CartesianPreflightResult:
     """Fail-closed Cartesian straight-line (MoveL) preflight delegating to ``ufactory.safety.cartesian``."""
 
     def _ik(target_pose: FloatArray, q_prev: FloatArray) -> tuple[FloatArray, float, float]:
@@ -530,7 +476,7 @@ def check_cartesian_segment_clearance(
             max_abs_j6_deg=MAX_ABS_J6_SEARCH_DEG,
         )
 
-    res = _core_check_cartesian_segment_clearance(
+    return _core_check_cartesian_segment_clearance(
         backend,
         pos_start_m,
         yaw_start_deg,
@@ -546,8 +492,8 @@ def check_cartesian_segment_clearance(
         max_ik_rot_err_deg=IK_MAX_ROT_ERR_DEG,
         max_step_deg=max_step_deg,
         joint_abs_limits_deg={3: float(max_abs_j4_deg), 5: float(max_abs_j6_deg)},
+        gripper_drives=gripper_drives,
     )
-    return _to_segment_preflight(res)
 
 
 def adaptive_arch_blend_radius_m(
@@ -580,7 +526,8 @@ def check_blended_corner_clearance(
     max_step_deg: float = 20.0,
     max_abs_j6_deg: float = 52.0,
     max_abs_j4_deg: float = MAX_ABS_J4_DEG,
-) -> SegmentPreflight:
+    gripper_drives: Sequence[float | None] | None = None,
+) -> CartesianPreflightResult:
     """Fail-closed quadratic Bezier corner-blend preflight delegating to ``ufactory.safety.cartesian``."""
 
     def _ik(target_pose: FloatArray, q_prev: FloatArray) -> tuple[FloatArray, float, float]:
@@ -592,7 +539,7 @@ def check_blended_corner_clearance(
             max_abs_j6_deg=MAX_ABS_J6_SEARCH_DEG,
         )
 
-    res = _core_check_blended_corner_clearance(
+    return _core_check_blended_corner_clearance(
         backend,
         pos_a_m,
         pos_corner_m,
@@ -611,8 +558,8 @@ def check_blended_corner_clearance(
         max_ik_rot_err_deg=IK_MAX_ROT_ERR_DEG,
         max_step_deg=max_step_deg,
         joint_abs_limits_deg={3: float(max_abs_j4_deg), 5: float(max_abs_j6_deg)},
+        gripper_drives=gripper_drives,
     )
-    return _to_segment_preflight(res)
 
 
 def compute_pick_place_heights_m(

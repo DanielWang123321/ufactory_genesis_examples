@@ -18,6 +18,7 @@
   - Updated all `reach` / `pick_place` entries and tests to pass explicit `runtime_env_keys` and `task_validator` callbacks into `ufactory.training.validate_checkpoint_artifacts` / `validate_and_load_{rsl,sb3}_checkpoint`.
   - Migrated `tests/rl/pick_place/test_pick_place_config.py` and `tests/rl/reach/test_reach_config_and_logic.py`.
 - Updated `sim2real_pick_place/rl/train.py` `_hooked_log` to read `stats_dict["Optimizer/learning_rate"]` / `stats_dict["Model/mean_policy_std"]` on `rsl-rl-lib` `6.x`.
+- Simplified `sim2real_pick_place` and `reach` onto library-native APIs and removed the direct `trimesh` dependency from `pyproject.toml`: `box_geometry.py` now reads `G2_LINKAGE_GEOMETRY.{base_joint_z_m,pad_tip_z_m}` and `compute_link_to_frame_transform` (zero `trimesh` / raw XML parsing) and aliases `SegmentPreflight = CartesianPreflightResult`; `deterministic_pick_place.py` reuses a single MuJoCo backend with `gripper_drives` overrides instead of compiling 3 backends per trial; `rl/env.py` uses Genesis `robot.get_dofs_limit`, `gripper_dof_multipliers`, and `linkage_pad_gap_m` (dropping duplicate aspect-ratio reset and write-only DR buffers); `rl_runner.py` and `genesis_closed_loop.py` reuse `ufactory.kinematics.orientation.{wrap_angle_deg,quat_wxyz_to_rotation}`; and `realtime_viewer.py` drops pre-1.5.1 `viewer_flags["save_directory"]`.
 
 ### Fixed
 

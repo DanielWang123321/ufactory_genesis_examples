@@ -20,7 +20,7 @@ from typing import Any
 import cv2
 import numpy as np
 from numpy.typing import NDArray
-from ufactory.grippers.g2 import gripper_g2_gap_m_to_sim_drive
+from ufactory.grippers.g2 import GRIPPER_G2_SIM_OPEN_DRIVE, gripper_g2_gap_m_to_sim_drive
 from ufactory.hardware.cameras import RealSenseCamera
 from ufactory.hardware.xarm import (
     MODE_POSITION,
@@ -212,38 +212,18 @@ def plan_pick_place_trial(
     q_release = validate_ik_solution(q_release, pe_r, re_r, label="RELEASE")
 
     # Validate desk-approaching segments using the lowest fingertip position (cube gap)
-    # and also check actual open (84 mm) / pregrasp (55 mm) widths against real box walls.
-    grasp_backend = build_collision_backend(
-        urdf_path,
-        z_desk_m=z_desk,
-        box_spec=box_spec,
-        include_box=True,
-        gripper_drive_rad=gripper_g2_gap_m_to_sim_drive(box_spec.cube_size_m),
-    )
-    pregrasp_backend = build_collision_backend(
-        urdf_path,
-        z_desk_m=z_desk,
-        box_spec=box_spec,
-        include_box=True,
-        gripper_drive_rad=gripper_g2_gap_m_to_sim_drive(0.055),
-    )
+    # and also check actual open (84 mm) / pregrasp (55 mm) widths against real box walls
+    # using the single MuJoCo backend with dynamic gripper_drive overrides.
+    drive_cube = gripper_g2_gap_m_to_sim_drive(box_spec.cube_size_m)
+    drive_pregrasp = gripper_g2_gap_m_to_sim_drive(0.055)
+    drive_open = GRIPPER_G2_SIM_OPEN_DRIVE
     resolved_blend_m = (
         clamp_blend_radius_m(pos_grasp, pos_lift, pos_release, adaptive_arch_blend_radius_m(cy, box_spec))
         if blend_radius_m is None
         else float(blend_radius_m)
     )
     grasp_min_clearance_m = min(min_clearance_m, max(0.0025, grasp_tip_clearance_m + air_test_offset_m - 0.001))
-    scan_pregrasp_low = check_cartesian_segment_clearance(
-        grasp_backend,
-        pos_scan,
-        0.0,
-        pos_pregrasp,
-        aligned_yaw,
-        q_scan,
-        label="scan->pregrasp",
-        min_clearance_m=min_clearance_m,
-    )
-    scan_pregrasp_open = check_cartesian_segment_clearance(
+    scan_pregrasp_res = check_cartesian_segment_clearance(
         backend,
         pos_scan,
         0.0,
@@ -252,12 +232,10 @@ def plan_pick_place_trial(
         q_scan,
         label="scan->pregrasp",
         min_clearance_m=min_clearance_m,
+        gripper_drives=(drive_cube, drive_open),
     )
-    scan_pregrasp_res = (
-        scan_pregrasp_open if scan_pregrasp_open.min_dist_mm < scan_pregrasp_low.min_dist_mm else scan_pregrasp_low
-    )
-    pregrasp_grasp_low = check_cartesian_segment_clearance(
-        grasp_backend,
+    pregrasp_grasp_res = check_cartesian_segment_clearance(
+        backend,
         pos_pregrasp,
         aligned_yaw,
         pos_grasp,
@@ -265,23 +243,9 @@ def plan_pick_place_trial(
         q_pregrasp,
         label="pregrasp->grasp",
         min_clearance_m=grasp_min_clearance_m,
+        gripper_drives=(drive_cube, drive_pregrasp),
     )
-    pregrasp_grasp_actual = check_cartesian_segment_clearance(
-        pregrasp_backend,
-        pos_pregrasp,
-        aligned_yaw,
-        pos_grasp,
-        aligned_yaw,
-        q_pregrasp,
-        label="pregrasp->grasp",
-        min_clearance_m=grasp_min_clearance_m,
-    )
-    pregrasp_grasp_res = (
-        pregrasp_grasp_actual
-        if pregrasp_grasp_actual.min_dist_mm < pregrasp_grasp_low.min_dist_mm
-        else pregrasp_grasp_low
-    )
-    release_open84 = backend.check(q_release, stage="release_open84")
+    release_open84 = backend.check(q_release, stage="release_open84", gripper_drive=drive_open)
     if (
         not math.isfinite(release_open84.min_distance_m)
         or release_open84.colliding
@@ -297,7 +261,7 @@ def plan_pick_place_trial(
         scan_pregrasp_res,
         pregrasp_grasp_res,
         check_cartesian_segment_clearance(
-            grasp_backend,
+            backend,
             pos_grasp,
             aligned_yaw,
             pos_lift,
@@ -305,9 +269,10 @@ def plan_pick_place_trial(
             q_grasp,
             label="grasp->lift",
             min_clearance_m=grasp_min_clearance_m,
+            gripper_drives=(drive_cube,),
         ),
         check_blended_corner_clearance(
-            grasp_backend,
+            backend,
             pos_grasp,
             pos_lift,
             pos_release,
@@ -318,9 +283,10 @@ def plan_pick_place_trial(
             radius_m=resolved_blend_m,
             label="blend@lift",
             min_clearance_m=min_clearance_m,
+            gripper_drives=(drive_cube,),
         ),
         check_cartesian_segment_clearance(
-            grasp_backend,
+            backend,
             pos_lift,
             aligned_yaw,
             pos_release,
@@ -328,6 +294,7 @@ def plan_pick_place_trial(
             q_lift,
             label="lift->release",
             min_clearance_m=min_clearance_m,
+            gripper_drives=(drive_cube,),
         ),
         check_cartesian_segment_clearance(
             backend,
@@ -338,6 +305,7 @@ def plan_pick_place_trial(
             q_lift,
             label="lift->scan",
             min_clearance_m=min_clearance_m,
+            gripper_drives=(drive_open,),
         ),
         check_cartesian_segment_clearance(
             backend,
@@ -348,6 +316,7 @@ def plan_pick_place_trial(
             q_release,
             label="release->scan",
             min_clearance_m=min_clearance_m,
+            gripper_drives=(drive_open,),
         ),
     )
     return TrialPlan(

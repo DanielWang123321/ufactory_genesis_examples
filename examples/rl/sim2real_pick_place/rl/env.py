@@ -10,7 +10,7 @@ cube scan); the Critic receives privileged truth and DR parameters
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +26,7 @@ from ufactory.manipulation.packaging.scene import (
     TABLE_TOP_COLOR,
     color_rough,
 )
+from ufactory.robots.runtime import get_robot_runtime_profile
 from ufactory.simulation import (
     JointServoDrive,
     add_contact_force_sensor,
@@ -41,6 +42,8 @@ from ufactory.simulation.collision import apply_collision_geometry_filters
 from ufactory.simulation.g2_adapter import apply_batch_control, configure_g2_drive, pad_centers
 from ufactory.simulation.g2_controller import G2Controller
 from ufactory.simulation.g2_model import G2Model
+from ufactory.simulation.linkage_gripper import linkage_pad_gap_m
+from ufactory.trajectory.scene import gripper_dof_multipliers
 from ufactory.visualization.glb import glb_pbr_surfaces, glb_view_surface
 from ufactory.visualization.viewer import prime_visual_states, start_deferred_viewer
 
@@ -69,36 +72,6 @@ def _yaw_deg_to_down_quat_wxyz(yaw_deg: torch.Tensor) -> torch.Tensor:
     half = 0.5 * torch.deg2rad(yaw_deg)
     zeros = torch.zeros_like(half)
     return torch.stack([zeros, torch.cos(half), torch.sin(half), zeros], dim=-1)
-
-
-def _parse_joint_limits_from_urdf(urdf_path: Path, names: Sequence[str]) -> tuple[list[float], list[float]]:
-    import xml.etree.ElementTree as ET
-
-    root = ET.parse(urdf_path).getroot()
-    by_name: dict[str, tuple[float, float]] = {}
-    for joint in root.findall("joint"):
-        jname = joint.attrib.get("name", "")
-        limit = joint.find("limit")
-        if limit is not None:
-            by_name[jname] = (float(limit.attrib.get("lower", -math.pi)), float(limit.attrib.get("upper", math.pi)))
-    lows, highs = [], []
-    for name in names:
-        lo, hi = by_name[name]
-        lows.append(lo)
-        highs.append(hi)
-    return lows, highs
-
-
-def _parse_gripper_joint_multipliers(urdf_path: Path) -> list[tuple[str, float]]:
-    import xml.etree.ElementTree as ET
-
-    root = ET.parse(urdf_path).getroot()
-    out: list[tuple[str, float]] = [("drive_joint", 1.0)]
-    for joint in root.findall("joint"):
-        mimic = joint.find("mimic")
-        if mimic is not None and mimic.attrib.get("joint") == "drive_joint":
-            out.append((joint.attrib["name"], float(mimic.attrib.get("multiplier", "1.0"))))
-    return out
 
 
 class Sim2RealBoxPickPlaceEnv:
@@ -210,12 +183,6 @@ class Sim2RealBoxPickPlaceEnv:
         if self.show_viewer:
             prime_visual_states(self.scene)
             start_deferred_viewer(self.scene)
-            pv = getattr(getattr(self.scene.visualizer, "viewer", None), "_pyrender_viewer", None)
-            if pv is not None:
-                if getattr(getattr(pv, "_camera_node", None), "camera", None) is not None:
-                    pv._camera_node.camera.aspect_ratio = None
-                if getattr(pv, "_default_persp_cam", None) is not None:
-                    pv._default_persp_cam.aspect_ratio = None
 
     def _build_scene(self) -> None:
         gs = self._gs
@@ -327,8 +294,6 @@ class Sim2RealBoxPickPlaceEnv:
         configure_g2_mimic_constraints(self.robot)
 
         self.arm_dof_idx = [self.robot.get_joint(n).dofs_idx_local[0] for n in JOINT_NAMES_6]
-        self.grip_mults = _parse_gripper_joint_multipliers(self.urdf_path)
-        self.grip_dof_idx = [self.robot.get_joint(n).dofs_idx_local[0] for n, _ in self.grip_mults]
         JointServoDrive.configure_entity(self.robot, self.arm_dof_idx, runtime_profile=self.runtime_config)
         self.left_finger_link.set_friction(float(FINGER_FRICTION_MU))
         self.right_finger_link.set_friction(float(FINGER_FRICTION_MU))
@@ -337,15 +302,17 @@ class Sim2RealBoxPickPlaceEnv:
             damping=float(self.runtime_config.gripper.damping),
             frictionloss=float(self.runtime_config.gripper.frictionloss),
         )
+        self.grip_dof_idx = self.all_gripper_dof_idx
+        self.grip_mults = gripper_dof_multipliers(get_robot_runtime_profile("xarm6", gripper="gripper_g2").gripper)
         self.obj.set_friction(1.0)
         self.obj.set_links_mass(
             torch.full((self.num_envs, 1), self.cube_mass_nominal, device=self.device, dtype=self.dtype),
             links_idx_local=[0],
         )
 
-        lows, highs = _parse_joint_limits_from_urdf(self.urdf_path, JOINT_NAMES_6)
-        self.joint_lower = torch.tensor(lows, device=self.device, dtype=self.dtype)
-        self.joint_upper = torch.tensor(highs, device=self.device, dtype=self.dtype)
+        lows_t, highs_t = self.robot.get_dofs_limit(self.arm_dof_idx)
+        self.joint_lower = (lows_t[0] if lows_t.ndim == 2 else lows_t).to(device=self.device, dtype=self.dtype)
+        self.joint_upper = (highs_t[0] if highs_t.ndim == 2 else highs_t).to(device=self.device, dtype=self.dtype)
 
         self.g2_controller = G2Controller(
             self.g2_model,
@@ -411,7 +378,6 @@ class Sim2RealBoxPickPlaceEnv:
         # Frozen initial D435 scan observations & per-env DR parameters.
         self.cube_xy_obs = torch.zeros(b, 2, device=dev, dtype=dt)
         self.cube_top_z_obs = torch.full((b,), self.z_desk_nominal + self.cube_size, device=dev, dtype=dt)
-        self.cube_yaw_obs_deg = torch.zeros(b, device=dev, dtype=dt)
         self.aligned_yaw_deg = torch.zeros(b, device=dev, dtype=dt)
         self.box_yaw_deg = torch.zeros(b, device=dev, dtype=dt)
         self.box_xy_obs = torch.tensor([[self.box_cx, self.box_cy]], device=dev, dtype=dt).repeat(b, 1)
@@ -419,7 +385,6 @@ class Sim2RealBoxPickPlaceEnv:
         self.dr_cube_mass_kg = torch.full((b,), self.cube_mass_nominal, device=dev, dtype=dt)
         self.dr_cube_friction = torch.full((b,), 1.0, device=dev, dtype=dt)
         self.dr_g2_pad_comp_m = torch.zeros(b, device=dev, dtype=dt)
-        self.dr_box_xy_err = torch.zeros(b, 2, device=dev, dtype=dt)
 
         # Stage flags & episode stats.
         self.ever_grasped = torch.zeros(b, device=dev, dtype=torch.bool)
@@ -433,15 +398,7 @@ class Sim2RealBoxPickPlaceEnv:
 
     def measured_gap_m(self) -> torch.Tensor:
         drive_q = self.robot.get_dofs_position(self.gripper_dof_idx).reshape(self.num_envs)
-        return (
-            2.0
-            * (
-                G2_LINKAGE_GEOMETRY.base_joint_y_m
-                + G2_LINKAGE_GEOMETRY.finger_joint_y_m * torch.cos(drive_q)
-                - G2_LINKAGE_GEOMETRY.finger_joint_z_m * torch.sin(drive_q)
-                + G2_LINKAGE_GEOMETRY.pad_inner_y_m
-            )
-        ).clamp(0.0, GRIPPER_G2_OPEN_GAP_M)
+        return linkage_pad_gap_m(drive_q, G2_LINKAGE_GEOMETRY).clamp(0.0, GRIPPER_G2_OPEN_GAP_M)
 
     def _scheduled_yaw_deg(self, target_xy: torch.Tensor) -> torch.Tensor:
         j1_deg = torch.rad2deg(torch.atan2(target_xy[:, 1], target_xy[:, 0]))
@@ -513,12 +470,10 @@ class Sim2RealBoxPickPlaceEnv:
 
         self.cube_xy_obs[envs_idx] = torch.stack([cx_obs, cy_obs], dim=-1)
         self.cube_top_z_obs[envs_idx] = z_top_obs
-        self.cube_yaw_obs_deg[envs_idx] = yaw_obs
         self.dr_cube_mass_kg[envs_idx] = mass
         self.dr_cube_friction[envs_idx] = fric
         self.g2_delay_steps[envs_idx] = delay
         self.dr_g2_pad_comp_m[envs_idx] = pad_comp
-        self.dr_box_xy_err[envs_idx] = b_err
         self.box_xy_obs[envs_idx] = torch.tensor([self.box_cx, self.box_cy], device=dev, dtype=dt) + b_err
         self.z_desk_true[envs_idx] = self.z_desk_nominal
 
@@ -540,7 +495,7 @@ class Sim2RealBoxPickPlaceEnv:
 
         open_drive = G2_LINKAGE_GEOMETRY.drive_for_gap_m(self.pre_grasp_gap_m)
         q_grip_init = (
-            torch.tensor([open_drive * m for _, m in self.grip_mults], device=dev, dtype=dt).unsqueeze(0).repeat(n, 1)
+            torch.tensor([open_drive * m for m in self.grip_mults], device=dev, dtype=dt).unsqueeze(0).repeat(n, 1)
         )
         self.robot.set_dofs_position(q_arm_init, self.arm_dof_idx, envs_idx=envs_idx, zero_velocity=True)
         self.robot.set_dofs_position(q_grip_init, self.grip_dof_idx, envs_idx=envs_idx, zero_velocity=True)
