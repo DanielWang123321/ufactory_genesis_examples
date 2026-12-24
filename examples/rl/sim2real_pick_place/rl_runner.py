@@ -81,13 +81,27 @@ NUM_POLICY_OBS = 33
 NUM_ACTIONS = 4
 G2_OPEN_GAP_M = 0.084
 G2_CLOSE_FLOOR_GAP_M = 0.015
+G2_MAX_REACH_GAP_M = 0.018
 G2_MAX_CAUGHT_GAP_MM = 40.0
 G2_CAUGHT_SUPPRESS_MARGIN_MM = 2.0
 DEFAULT_RL_MIN_CLEARANCE_MM = 3.0
 DEFAULT_RL_MIN_CLEARANCE_M = DEFAULT_RL_MIN_CLEARANCE_MM / 1000.0
+DEFAULT_COLLISION_QUERY_MARGIN_M = 0.040
+DEFAULT_MAX_TRACKING_ERR_RAD = 0.25
+DEFAULT_MAX_STEP_ACCEL_RAD = 0.022
 AIR_TEST_Z_OFFSET_M = 0.080
 DEFAULT_CHECKPOINT = Path(__file__).resolve().parents[3] / "outputs/rl/model_1200.pt"
 _HARDWARE_ABORT_PREFIXES: tuple[str, ...] = ("poll_error_", "set_servo_angle_j_code_", "g2_cmd_code_")
+
+
+def _sleep_until(deadline_s: float) -> None:
+    """Sleep until ``deadline_s`` (``time.perf_counter``) with a short spin tail for 100 Hz pacing."""
+    while True:
+        rem = deadline_s - time.perf_counter()
+        if rem <= 0.0:
+            return
+        if rem > 0.0012:
+            time.sleep(rem - 0.0008)
 
 
 def is_g2_caught_valid(
@@ -346,6 +360,9 @@ class SafetyGuard:
         max_abs_j4_deg: float = MAX_ABS_J4_DEG,
         max_abs_j6_deg: float = 52.0,
         max_step_jump_rad: float = 0.15,
+        max_tracking_err_rad: float = DEFAULT_MAX_TRACKING_ERR_RAD,
+        max_step_accel_rad: float | None = DEFAULT_MAX_STEP_ACCEL_RAD,
+        collision_query_margin_m: float = DEFAULT_COLLISION_QUERY_MARGIN_M,
         max_ik_pos_err_m: float = 0.001,
         max_ik_rot_err_deg: float = 0.5,
         min_clearance_m: float = DEFAULT_RL_MIN_CLEARANCE_M,
@@ -353,6 +370,17 @@ class SafetyGuard:
         min_clear = float(min_clearance_m)
         if not math.isfinite(min_clear) or min_clear < 0.0:
             raise ValueError(f"min_clearance_m must be finite and >= 0, got {min_clearance_m!r}")
+        max_track = float(max_tracking_err_rad)
+        if not math.isfinite(max_track) or max_track <= 0.0:
+            raise ValueError(f"max_tracking_err_rad must be finite and > 0, got {max_tracking_err_rad!r}")
+        query_margin = float(collision_query_margin_m)
+        if not math.isfinite(query_margin) or query_margin < 0.0:
+            raise ValueError(f"collision_query_margin_m must be finite and >= 0, got {collision_query_margin_m!r}")
+        max_accel: float | None = None
+        if max_step_accel_rad is not None:
+            max_accel = float(max_step_accel_rad)
+            if not math.isfinite(max_accel) or max_accel <= 0.0:
+                raise ValueError(f"max_step_accel_rad must be finite and > 0, got {max_step_accel_rad!r}")
         self.backend = backend
         self.ws_x_m = (float(ws_x_m[0]), float(ws_x_m[1]))
         self.ws_y_m = (float(ws_y_m[0]), float(ws_y_m[1]))
@@ -366,9 +394,36 @@ class SafetyGuard:
         self.max_abs_j4_deg = float(max_abs_j4_deg)
         self.max_abs_j6_deg = float(max_abs_j6_deg)
         self.max_step_jump_rad = float(max_step_jump_rad)
+        self.max_tracking_err_rad = max_track
+        self.max_step_accel_rad = max_accel
+        self.collision_query_margin_m = query_margin
         self.max_ik_pos_err_m = float(max_ik_pos_err_m)
         self.max_ik_rot_err_deg = float(max_ik_rot_err_deg)
         self.min_clearance_m = min_clear
+
+    def _check_substep_clearance(
+        self,
+        q_sub: FloatArray,
+        *,
+        gripper_drive: float | None = None,
+    ) -> tuple[bool, float, str]:
+        """Return ``(colliding, min_distance_m, closest_pair)`` using broad-phase pruning when available."""
+        check_margin = getattr(self.backend, "check_all_within_margin", None)
+        if callable(check_margin):
+            query_m = max(self.min_clearance_m, self.collision_query_margin_m)
+            if gripper_drive is None:
+                hits = check_margin(q_sub, stage="rl_step", margin_m=query_m)
+            else:
+                hits = check_margin(q_sub, stage="rl_step", margin_m=query_m, gripper_drive=gripper_drive)
+            if not hits:
+                return False, query_m, ""
+            worst = min(hits, key=lambda c: float(c.min_distance_m))
+            return bool(worst.colliding), float(worst.min_distance_m), f"{worst.link_a}<->{worst.link_b}"
+        if gripper_drive is None:
+            col = self.backend.check(q_sub, stage="rl_step")
+        else:
+            col = self.backend.check(q_sub, stage="rl_step", gripper_drive=gripper_drive)
+        return bool(col.colliding), float(col.min_distance_m), f"{col.link_a}<->{col.link_b}"
 
     def validate_step(
         self,
@@ -377,6 +432,8 @@ class SafetyGuard:
         ee_setpoint_m: NDArray[np.floating[Any]],
         ee_pos_m: NDArray[np.floating[Any]],
         q_current_rad: NDArray[np.floating[Any]],
+        q_cmd_prev_rad: NDArray[np.floating[Any]] | None = None,
+        dq_prev_rad: NDArray[np.floating[Any]] | None = None,
         aligned_yaw_deg: float,
         box_yaw_deg: float,
         block_descent: bool = False,
@@ -385,20 +442,31 @@ class SafetyGuard:
         g2_gap_target_m: float | None = None,
     ) -> GuardResult:
         q_cur = np.asarray(q_current_rad, dtype=np.float64).reshape(6)
+        q_start = q_cur if q_cmd_prev_rad is None else np.asarray(q_cmd_prev_rad, dtype=np.float64).reshape(6)
         sp = np.asarray(ee_setpoint_m, dtype=np.float64).reshape(3)
         ee = np.asarray(ee_pos_m, dtype=np.float64).reshape(3)
         a_xyz = np.clip(np.asarray(action_xyz, dtype=np.float64).reshape(3), -1.0, 1.0)
         if int(interp_substeps) < 1:
-            return GuardResult(False, q_cur, sp, 0.0, -math.inf, "", "invalid_interp_substeps")
+            return GuardResult(False, q_start, sp, 0.0, -math.inf, "", "invalid_interp_substeps")
         if not (
             np.all(np.isfinite(q_cur))
+            and np.all(np.isfinite(q_start))
             and np.all(np.isfinite(sp))
             and np.all(np.isfinite(ee))
             and np.all(np.isfinite(a_xyz))
             and math.isfinite(float(aligned_yaw_deg))
             and math.isfinite(float(box_yaw_deg))
         ):
-            return GuardResult(False, q_cur, sp, 0.0, -math.inf, "", "non_finite_input")
+            return GuardResult(False, q_start, sp, 0.0, -math.inf, "", "non_finite_input")
+        if q_cmd_prev_rad is not None:
+            track_err = float(np.max(np.abs(q_start - q_cur)))
+            if not math.isfinite(track_err) or track_err > self.max_tracking_err_rad:
+                return GuardResult(False, q_start, sp, 0.0, -math.inf, "", f"tracking_err_{track_err:.3f}rad")
+        dq_prev: FloatArray | None = None
+        if dq_prev_rad is not None:
+            dq_prev = np.asarray(dq_prev_rad, dtype=np.float64).reshape(6)
+            if not np.all(np.isfinite(dq_prev)):
+                return GuardResult(False, q_start, sp, 0.0, -math.inf, "", "non_finite_dq_prev")
 
         raw_gaps: list[float] = []
         for g_opt in (g2_gap_now_m, g2_gap_target_m):
@@ -406,13 +474,13 @@ class SafetyGuard:
                 continue
             g_val = float(g_opt)
             if not math.isfinite(g_val):
-                return GuardResult(False, q_cur, sp, 0.0, -math.inf, "", "non_finite_g2_gap")
+                return GuardResult(False, q_start, sp, 0.0, -math.inf, "", "non_finite_g2_gap")
             raw_gaps.append(max(0.0, min(G2_OPEN_GAP_M, g_val)))
         gaps_to_check: list[float] = []
         if raw_gaps:
             min_g, max_g = min(raw_gaps), max(raw_gaps)
-            if min_g < 0.030 < max_g:
-                raw_gaps.append(0.030)
+            if min_g < G2_MAX_REACH_GAP_M < max_g:
+                raw_gaps.append(G2_MAX_REACH_GAP_M)
             for g_val in raw_gaps:
                 if all(abs(g_val - prev) > 1e-4 for prev in gaps_to_check):
                     gaps_to_check.append(g_val)
@@ -440,13 +508,13 @@ class SafetyGuard:
         q_next, pe_m, re_deg = solve_ik_dls(
             self.backend,
             flange_target_matrix(target, yaw_deg),
-            q_cur,
+            q_start,
             max_abs_j4_deg=self.max_abs_j4_deg,
             max_abs_j6_deg=self.max_abs_j6_deg,
         )
         q_next = np.asarray(q_next, dtype=np.float64).reshape(6)
         if not np.all(np.isfinite(q_next)):
-            return GuardResult(False, q_cur, sp, yaw_deg, -math.inf, "", "ik_non_finite")
+            return GuardResult(False, q_start, sp, yaw_deg, -math.inf, "", "ik_non_finite")
         pe_val = float(pe_m)
         re_val = float(re_deg)
         if (
@@ -456,19 +524,53 @@ class SafetyGuard:
             or re_val > self.max_ik_rot_err_deg
         ):
             return GuardResult(
-                False, q_cur, sp, yaw_deg, -math.inf, "", f"ik_residual_{pe_val * 1000:.2f}mm_{re_val:.2f}deg"
+                False, q_start, sp, yaw_deg, -math.inf, "", f"ik_residual_{pe_val * 1000:.2f}mm_{re_val:.2f}deg"
             )
         if abs(math.degrees(float(q_next[3]))) > self.max_abs_j4_deg + 0.1:
             return GuardResult(
-                False, q_cur, sp, yaw_deg, -math.inf, "", f"j4_limit_{math.degrees(float(q_next[3])):.1f}deg"
+                False, q_start, sp, yaw_deg, -math.inf, "", f"j4_limit_{math.degrees(float(q_next[3])):.1f}deg"
             )
         if abs(math.degrees(float(q_next[5]))) > self.max_abs_j6_deg + 0.1:
             return GuardResult(
-                False, q_cur, sp, yaw_deg, -math.inf, "", f"j6_limit_{math.degrees(float(q_next[5])):.1f}deg"
+                False, q_start, sp, yaw_deg, -math.inf, "", f"j6_limit_{math.degrees(float(q_next[5])):.1f}deg"
             )
-        max_jump = float(np.max(np.abs(q_next - q_cur)))
+        max_jump = float(np.max(np.abs(q_next - q_start)))
         if not math.isfinite(max_jump) or max_jump > self.max_step_jump_rad:
-            return GuardResult(False, q_cur, sp, yaw_deg, -math.inf, "", f"joint_jump_{max_jump:.3f}rad")
+            return GuardResult(False, q_start, sp, yaw_deg, -math.inf, "", f"joint_jump_{max_jump:.3f}rad")
+
+        # Soften abrupt full-speed joint velocity reversals (e.g. grasp-to-lift act_z: -1 -> +1).
+        if dq_prev is not None and self.max_step_accel_rad is not None:
+            dq_raw = q_next - q_start
+            ddq = dq_raw - dq_prev
+            if float(np.max(np.abs(ddq))) > self.max_step_accel_rad:
+                dq_clamped = dq_prev + np.clip(ddq, -self.max_step_accel_rad, self.max_step_accel_rad)
+                q_cand = q_start + dq_clamped
+                fk_cand, _ = self.backend.body_pose_in_base("link6", q_cand)
+                fk_cand_arr = np.asarray(fk_cand, dtype=np.float64).reshape(3)
+                if not np.all(np.isfinite(fk_cand_arr)):
+                    return GuardResult(False, q_start, sp, yaw_deg, -math.inf, "", "clamped_fk_non_finite")
+                # Never allow inertial downward coast below desk floor or current EE height when holding cube.
+                min_allowed_z = max(self.z_flange_floor_m, float(ee[2])) if block_descent else self.z_flange_floor_m
+                if float(fk_cand_arr[2]) < min_allowed_z - 1e-4:
+                    dq_clamped = np.clip(dq_raw, -self.max_step_accel_rad, self.max_step_accel_rad)
+                    q_cand = q_start + dq_clamped
+                    fk_cand, _ = self.backend.body_pose_in_base("link6", q_cand)
+                    fk_cand_arr = np.asarray(fk_cand, dtype=np.float64).reshape(3)
+                    if not np.all(np.isfinite(fk_cand_arr)):
+                        return GuardResult(False, q_start, sp, yaw_deg, -math.inf, "", "clamped_fk_non_finite")
+                q_next = q_cand
+                if abs(math.degrees(float(q_next[3]))) > self.max_abs_j4_deg + 0.1:
+                    return GuardResult(
+                        False, q_start, sp, yaw_deg, -math.inf, "", f"j4_limit_{math.degrees(float(q_next[3])):.1f}deg"
+                    )
+                if abs(math.degrees(float(q_next[5]))) > self.max_abs_j6_deg + 0.1:
+                    return GuardResult(
+                        False, q_start, sp, yaw_deg, -math.inf, "", f"j6_limit_{math.degrees(float(q_next[5])):.1f}deg"
+                    )
+                clamped_jump = float(np.max(np.abs(q_next - q_start)))
+                if not math.isfinite(clamped_jump) or clamped_jump > self.max_step_jump_rad:
+                    return GuardResult(False, q_start, sp, yaw_deg, -math.inf, "", f"joint_jump_{clamped_jump:.3f}rad")
+                target = fk_cand_arr
 
         # Validate every linearly interpolated servo substep that will actually be transmitted.
         min_d_mm = math.inf
@@ -477,13 +579,13 @@ class SafetyGuard:
         n_sub = int(interp_substeps)
         for sub in range(1, n_sub + 1):
             alpha = sub / n_sub
-            q_sub = (1.0 - alpha) * q_cur + alpha * q_next
+            q_sub = (1.0 - alpha) * q_start + alpha * q_next
             if not np.all(np.isfinite(q_sub)):
-                return GuardResult(False, q_cur, sp, yaw_deg, -math.inf, "", f"substep_{sub}_non_finite")
+                return GuardResult(False, q_start, sp, yaw_deg, -math.inf, "", f"substep_{sub}_non_finite")
             if abs(math.degrees(float(q_sub[3]))) > self.max_abs_j4_deg + 0.1:
                 return GuardResult(
                     False,
-                    q_cur,
+                    q_start,
                     sp,
                     yaw_deg,
                     -math.inf,
@@ -493,7 +595,7 @@ class SafetyGuard:
             if abs(math.degrees(float(q_sub[5]))) > self.max_abs_j6_deg + 0.1:
                 return GuardResult(
                     False,
-                    q_cur,
+                    q_start,
                     sp,
                     yaw_deg,
                     -math.inf,
@@ -503,28 +605,26 @@ class SafetyGuard:
             fk_sub, _ = self.backend.body_pose_in_base("link6", q_sub)
             fk_arr = np.asarray(fk_sub, dtype=np.float64).reshape(3)
             if not np.all(np.isfinite(fk_arr)):
-                return GuardResult(False, q_cur, sp, yaw_deg, -math.inf, "", f"substep_{sub}_fk_non_finite")
+                return GuardResult(False, q_start, sp, yaw_deg, -math.inf, "", f"substep_{sub}_fk_non_finite")
             min_req_m = self.min_clearance_m
             if gaps_to_check:
                 for g_m in gaps_to_check:
-                    col = self.backend.check(
+                    colliding, min_dist_m, pair = self._check_substep_clearance(
                         q_sub,
-                        stage="rl_step",
                         gripper_drive=gripper_g2_gap_m_to_sim_drive(g_m),
                     )
-                    if not math.isfinite(col.min_distance_m):
+                    if not math.isfinite(min_dist_m):
                         return GuardResult(
-                            False, q_cur, sp, yaw_deg, -math.inf, "", f"substep_{sub}_collision_non_finite"
+                            False, q_start, sp, yaw_deg, -math.inf, "", f"substep_{sub}_collision_non_finite"
                         )
-                    pair = f"{col.link_a}<->{col.link_b}"
-                    d_mm = float(col.min_distance_m) * 1000.0
+                    d_mm = float(min_dist_m) * 1000.0
                     if d_mm < min_d_mm:
                         min_d_mm = d_mm
                         closest_pair = pair
-                    if col.colliding or float(col.min_distance_m) < min_req_m:
+                    if colliding or float(min_dist_m) < min_req_m:
                         return GuardResult(
                             False,
-                            q_cur,
+                            q_start,
                             sp,
                             yaw_deg,
                             d_mm,
@@ -532,18 +632,19 @@ class SafetyGuard:
                             f"substep_{sub}_gap{g_m * 1000:.0f}mm_clearance_{d_mm:.2f}mm<{min_req_m * 1000:.1f}mm_{pair}",
                         )
             else:
-                col = self.backend.check(q_sub, stage="rl_step")
-                if not math.isfinite(col.min_distance_m):
-                    return GuardResult(False, q_cur, sp, yaw_deg, -math.inf, "", f"substep_{sub}_collision_non_finite")
-                pair = f"{col.link_a}<->{col.link_b}"
-                d_mm = float(col.min_distance_m) * 1000.0
+                colliding, min_dist_m, pair = self._check_substep_clearance(q_sub)
+                if not math.isfinite(min_dist_m):
+                    return GuardResult(
+                        False, q_start, sp, yaw_deg, -math.inf, "", f"substep_{sub}_collision_non_finite"
+                    )
+                d_mm = float(min_dist_m) * 1000.0
                 if d_mm < min_d_mm:
                     min_d_mm = d_mm
                     closest_pair = pair
-                if col.colliding or float(col.min_distance_m) < min_req_m:
+                if colliding or float(min_dist_m) < min_req_m:
                     return GuardResult(
                         False,
-                        q_cur,
+                        q_start,
                         sp,
                         yaw_deg,
                         d_mm,
@@ -1048,6 +1149,11 @@ def main(argv: list[str] | None = None) -> None:
                 ee_prev = ee_sp.copy()
                 ee_vel_lpf = np.zeros(3, dtype=np.float64)
                 prev_act = np.zeros(4, dtype=np.float64)
+                q_cmd_prev = q_pstart.copy()
+                dq_cmd_prev = np.zeros(6, dtype=np.float64)
+                sub_dt = ctrl_dt / 4.0
+                t_prev_poll = time.perf_counter()
+                next_tick_t: float | None = None
                 throttler.reset(initial_gap_m=G2_OPEN_GAP_M, now_s=time.monotonic())
 
                 ever_over_box = False
@@ -1069,7 +1175,7 @@ def main(argv: list[str] | None = None) -> None:
 
                 with step_log_path.open("w", encoding="utf-8") as step_fh:
                     for step_i in range(1, int(args.max_steps) + 1):
-                        tick_t0 = time.monotonic()
+                        pre_t0 = time.perf_counter()
                         _assert_live_arm_healthy(arm)
                         js_code, js = arm.get_joint_states(is_radian=True, num=3)
                         g_code, g_mm = arm.get_gripper_g2_position(check_baud=False)
@@ -1084,8 +1190,11 @@ def main(argv: list[str] | None = None) -> None:
                         max_abs_currents_a = np.maximum(
                             max_abs_currents_a, np.abs(np.asarray(currents_a, dtype=np.float64))
                         )
+                        now_poll = time.perf_counter()
+                        dt_actual = max(0.005, now_poll - t_prev_poll) if step_i > 1 else ctrl_dt
+                        t_prev_poll = now_poll
                         ee_now, _ = backend.body_pose_in_base("link6", q_arm)
-                        ee_vel_raw = (ee_now - ee_prev) / ctrl_dt
+                        ee_vel_raw = (ee_now - ee_prev) / dt_actual
                         ee_vel_lpf = 0.5 * ee_vel_lpf + 0.5 * ee_vel_raw
                         ee_prev = ee_now.copy()
 
@@ -1120,28 +1229,18 @@ def main(argv: list[str] | None = None) -> None:
                             ee_setpoint_m=ee_sp,
                             ee_pos_m=ee_now,
                             q_current_rad=q_arm,
+                            q_cmd_prev_rad=q_cmd_prev,
+                            dq_prev_rad=dq_cmd_prev,
                             aligned_yaw_deg=aligned_yaw,
                             box_yaw_deg=box_yaw,
                             block_descent=caught_hw,
                             g2_gap_now_m=float(g_mm) / 1000.0,
                             g2_gap_target_m=g2_target_gap_m,
                         )
+                        pre_ms = (time.perf_counter() - pre_t0) * 1000.0
                         if not gr.accepted:
                             aborted_reason = f"guard_reject:{gr.reason}"
                             step_fh.write(json.dumps({"step": step_i, "accepted": False, "reason": gr.reason}) + "\n")
-                            break
-
-                        # 100 Hz (4 x 10 ms) linearly interpolated servo commands validated by SafetyGuard.
-                        for sub, q_sub in enumerate(gr.q_substeps, start=1):
-                            sc = int(arm.set_servo_angle_j(angles=q_sub.tolist(), is_radian=True))
-                            if sc != 0:
-                                aborted_reason = f"set_servo_angle_j_code_{sc}"
-                                break
-                            sub_deadline = tick_t0 + sub * (ctrl_dt / 4.0)
-                            rem = sub_deadline - time.monotonic()
-                            if rem > 0.0:
-                                time.sleep(rem)
-                        if aborted_reason is not None:
                             break
 
                         suppress_close_below = float(g_mm) + G2_CAUGHT_SUPPRESS_MARGIN_MM if caught_hw else None
@@ -1150,12 +1249,29 @@ def main(argv: list[str] | None = None) -> None:
                             time.monotonic(),
                             suppress_close_below_mm=suppress_close_below,
                         )
-                        if g2_sent_mm is not None:
-                            gc = _send_g2_async(arm, g2_sent_mm, speed_mm_s=g2_servo_speed_mm_s)
-                            if gc != 0:
-                                aborted_reason = f"g2_cmd_code_{gc}"
-                                break
 
+                        # Strict 100 Hz (10 ms monotonic grid) servo_j pacing:
+                        # compute runs in the ~9.7 ms window after previous sub=4; optional G2 write runs after sub=1.
+                        now_send = time.perf_counter()
+                        if next_tick_t is None or (now_send - next_tick_t) > sub_dt:
+                            next_tick_t = now_send
+                        for sub, q_sub in enumerate(gr.q_substeps, start=1):
+                            _sleep_until(next_tick_t)
+                            sc = int(arm.set_servo_angle_j(angles=q_sub.tolist(), is_radian=True))
+                            next_tick_t += sub_dt
+                            if sc != 0:
+                                aborted_reason = f"set_servo_angle_j_code_{sc}"
+                                break
+                            if sub == 1 and g2_sent_mm is not None:
+                                gc = _send_g2_async(arm, g2_sent_mm, speed_mm_s=g2_servo_speed_mm_s)
+                                if gc != 0:
+                                    aborted_reason = f"g2_cmd_code_{gc}"
+                                    break
+                        if aborted_reason is not None:
+                            break
+
+                        dq_cmd_prev = gr.q_next - q_cmd_prev
+                        q_cmd_prev = gr.q_next.copy()
                         ee_sp = gr.target_pos_m.copy()
                         prev_act = np.clip(act, -1.0, 1.0)
                         n_steps_done = step_i
@@ -1201,6 +1317,7 @@ def main(argv: list[str] | None = None) -> None:
                             json.dumps(
                                 {
                                     "step": step_i,
+                                    "pre_ms": round(pre_ms, 2),
                                     "ee_mm": ee_mm_rounded,
                                     "g2_mm": int(g_mm),
                                     "g2_status": int(g_status),

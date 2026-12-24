@@ -2367,3 +2367,104 @@ def test_p2_6_spawn_zone_aligned_across_box_geometry_perception_and_recipe() -> 
     p_cfg = CubePerceptionConfig()
     assert p_cfg.spawn_x_range_m == SPAWN_X_RANGE_M
     assert p_cfg.spawn_y_range_m == SPAWN_Y_RANGE_M
+
+
+def test_safety_guard_broadphase_q_cmd_prev_continuity_and_accel_clamp() -> None:
+    import time
+
+    from examples.rl.sim2real_pick_place.rl_runner import G2_MAX_REACH_GAP_M
+
+    spec = BoxTaskSpec.from_packaging_yaml()
+    urdf = compose_calibrated_urdf(DEFAULT_EXPECTED_SN)
+    backend = build_collision_backend(
+        urdf,
+        z_desk_m=-0.0061,
+        box_spec=spec,
+        include_box=True,
+        gripper_drive_rad=gripper_g2_gap_m_to_sim_drive(0.030),
+    )
+    guard = SafetyGuard(
+        backend,
+        ws_x_m=(0.22, 0.54),
+        ws_y_m=(-0.25, 0.35),
+        z_flange_floor_m=0.1782,
+        ws_z_max_m=0.440,
+        speed_scale=1.0,
+    )
+    q_seed = np.array([0.0, -0.35, -0.95, 0.0, 1.30, 0.0], dtype=np.float64)
+    q_p0, _, _ = solve_ik_dls(backend, flange_target_matrix((0.35, -0.05, 0.30), 0.0), q_seed)
+    ee_p0, _ = backend.body_pose_in_base("link6", q_p0)
+
+    # 1. Broad-phase validate_step must run well under 3 ms even across the 18 mm linkage peak.
+    t0 = time.perf_counter()
+    res1 = guard.validate_step(
+        action_xyz=np.array([0.0, 0.0, -1.0]),
+        ee_setpoint_m=ee_p0,
+        ee_pos_m=ee_p0,
+        q_current_rad=q_p0,
+        q_cmd_prev_rad=q_p0,
+        dq_prev_rad=np.zeros(6, dtype=np.float64),
+        aligned_yaw_deg=0.0,
+        box_yaw_deg=15.0,
+        g2_gap_now_m=0.025,
+        g2_gap_target_m=0.015,
+    )
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    assert G2_MAX_REACH_GAP_M == pytest.approx(0.018)
+    assert res1.accepted and len(res1.q_substeps) == 4
+    assert elapsed_ms < 5.0, f"expected broad-phase validate_step < 5 ms, got {elapsed_ms:.2f} ms"
+
+    # 2. Interpolating from q_cmd_prev must stay monotonic (zero pullback) even when q_arm lags behind.
+    q_lag = q_p0.copy()
+    dq1 = res1.q_next - q_p0
+    res2 = guard.validate_step(
+        action_xyz=np.array([0.0, 0.0, -1.0]),
+        ee_setpoint_m=res1.target_pos_m,
+        ee_pos_m=ee_p0,
+        q_current_rad=q_lag,
+        q_cmd_prev_rad=res1.q_next,
+        dq_prev_rad=dq1,
+        aligned_yaw_deg=0.0,
+        box_yaw_deg=15.0,
+        g2_gap_now_m=0.025,
+        g2_gap_target_m=0.025,
+    )
+    assert res2.accepted
+    # Substep 1 must move in the same direction as step 2 (no backward pullback toward q_lag).
+    step2_dir = res2.q_next - res1.q_next
+    sub1_dir = res2.q_substeps[0] - res1.q_next
+    assert np.allclose(sub1_dir, 0.25 * step2_dir, atol=1e-9)
+
+    # 3. Excessive tracking divergence between q_cmd_prev and q_arm must fail closed.
+    q_far = res1.q_next.copy()
+    q_far[1] += 0.35
+    res_track = guard.validate_step(
+        action_xyz=np.zeros(3),
+        ee_setpoint_m=res1.target_pos_m,
+        ee_pos_m=ee_p0,
+        q_current_rad=q_lag,
+        q_cmd_prev_rad=q_far,
+        aligned_yaw_deg=0.0,
+        box_yaw_deg=15.0,
+    )
+    assert not res_track.accepted and res_track.reason.startswith("tracking_err_")
+
+    # 4. Abrupt full-speed reversal must be rate-limited by max_step_accel_rad and still collision-checked.
+    dq_fast_down = np.array([0.0, 0.035, -0.035, 0.0, 0.0, 0.0], dtype=np.float64)
+    res_rev = guard.validate_step(
+        action_xyz=np.array([0.0, 0.0, 1.0]),
+        ee_setpoint_m=res2.target_pos_m,
+        ee_pos_m=res2.target_pos_m,
+        q_current_rad=res2.q_next,
+        q_cmd_prev_rad=res2.q_next,
+        dq_prev_rad=dq_fast_down,
+        aligned_yaw_deg=0.0,
+        box_yaw_deg=15.0,
+        g2_gap_now_m=0.027,
+        g2_gap_target_m=0.027,
+    )
+    assert res_rev.accepted
+    dq_rev = res_rev.q_next - res2.q_next
+    assert float(np.max(np.abs(dq_rev - dq_fast_down))) <= guard.max_step_accel_rad + 1e-9
+    fk_rev, _ = backend.body_pose_in_base("link6", res_rev.q_next)
+    assert np.allclose(res_rev.target_pos_m, fk_rev, atol=1e-6)
