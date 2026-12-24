@@ -28,7 +28,6 @@ from ufactory.grippers.g2 import gripper_g2_gap_m_to_sim_drive
 from ufactory.training.rsl_rl import RslRlVecEnvWrapper, rsl_rl_inference_policy
 
 from examples.rl.sim2real_pick_place.box_geometry import (
-    DEFAULT_BOX_XY_MARGIN_M,
     DEFAULT_EXPECTED_SN,
     BoxTaskSpec,
     build_collision_backend,
@@ -134,7 +133,6 @@ def _audit_mujoco_trajectories(
     *,
     z_desk_m: float,
     z_flange_floor_m: float,
-    box_xy_margin_m: float,
 ) -> dict[str, Any]:
     spec = BoxTaskSpec.from_packaging_yaml()
     urdf_path = compose_calibrated_urdf(DEFAULT_EXPECTED_SN)
@@ -143,7 +141,6 @@ def _audit_mujoco_trajectories(
         z_desk_m=z_desk_m,
         box_spec=spec,
         include_box=True,
-        box_xy_margin_m=box_xy_margin_m,
         gripper_drive_rad=gripper_g2_gap_m_to_sim_drive(spec.cube_size_m),
     )
     carry_min_mm = math.inf
@@ -157,10 +154,36 @@ def _audit_mujoco_trajectories(
     for tr in trajs:
         qs = tr["q_arm"]
         ees = tr["ee_pos"]
+        gaps = tr.get("g2_gap_m")
+        cmds = tr.get("g2_cmd_m")
         ep_hit = False
         ep_carry_hit = False
         for i in range(qs.shape[0]):
-            res = backend.check(np.asarray(qs[i], dtype=np.float64), stage="audit")
+            raw_gaps: list[float] = []
+            if gaps is not None:
+                raw_gaps.append(float(gaps[i].reshape(-1)[0]))
+            if cmds is not None:
+                raw_gaps.append(float(cmds[i].reshape(-1)[0]))
+            if raw_gaps:
+                min_g, max_g = min(raw_gaps), max(raw_gaps)
+                if min_g < 0.030 < max_g:
+                    raw_gaps.append(0.030)
+                unique_gaps: list[float] = []
+                for g_val in raw_gaps:
+                    clamped = max(0.0, min(0.084, g_val))
+                    if all(abs(clamped - prev) > 1e-4 for prev in unique_gaps):
+                        unique_gaps.append(clamped)
+                step_results = [
+                    backend.check(
+                        np.asarray(qs[i], dtype=np.float64),
+                        stage="audit",
+                        gripper_drive=gripper_g2_gap_m_to_sim_drive(g_m),
+                    )
+                    for g_m in unique_gaps
+                ]
+                res = min(step_results, key=lambda r: float(r.min_distance_m))
+            else:
+                res = backend.check(np.asarray(qs[i], dtype=np.float64), stage="audit")
             d_mm = float(res.min_distance_m) * 1000.0
             pair = f"{res.link_a}<->{res.link_b}"
             if float(ees[i, 2]) > threshold_z:
@@ -181,7 +204,6 @@ def _audit_mujoco_trajectories(
             carry_collision_eps += 1
 
     return {
-        "box_xy_margin_m": box_xy_margin_m,
         "audited_episodes": len(trajs),
         "carry_min_dist_mm": round(carry_min_mm, 2) if math.isfinite(carry_min_mm) else None,
         "carry_closest_pair": carry_pair,
@@ -257,6 +279,23 @@ def collect_audit_trajectories_fixed_quota(
     return term_records, completed_trajs
 
 
+def select_audit_subset(
+    trajs: list[dict[str, np.ndarray]],
+    max_episodes: int,
+) -> list[dict[str, np.ndarray]]:
+    """Deterministically select a length-stratified subset covering fastest through slowest episodes."""
+    k = min(max(0, int(max_episodes)), len(trajs))
+    if k == 0:
+        return []
+    if k >= len(trajs):
+        return list(trajs)
+    order = sorted(range(len(trajs)), key=lambda i: (int(trajs[i]["q_arm"].shape[0]), i))
+    if k == 1:
+        return [trajs[order[-1]]]
+    picks = [order[round(idx * (len(order) - 1) / (k - 1))] for idx in range(k)]
+    return [trajs[i] for i in picks]
+
+
 def main() -> None:
     args = _parse_args()
     if int(args.episodes) < 1:
@@ -321,19 +360,11 @@ def main() -> None:
     g2_revs = [_count_g2_reversals(tr["g2_cmd_m"].reshape(-1) * 1000.0) for tr in completed_trajs]
     g2_cmds = [_count_throttled_g2_cmds(tr["g2_cmd_m"].reshape(-1) * 1000.0, ctrl_dt) for tr in completed_trajs]
 
-    mj_subset = completed_trajs[: min(int(args.mujoco_episodes), len(completed_trajs))]
+    mj_subset = select_audit_subset(completed_trajs, int(args.mujoco_episodes))
     mj_nominal = _audit_mujoco_trajectories(
         mj_subset,
         z_desk_m=float(env.z_desk_nominal),
         z_flange_floor_m=float(env.z_flange_floor_m),
-        box_xy_margin_m=0.0,
-    )
-    box_xy_margin_m = float(env_cfg.get("box_xy_margin_m", DEFAULT_BOX_XY_MARGIN_M))
-    mj_inflated = _audit_mujoco_trajectories(
-        mj_subset,
-        z_desk_m=float(env.z_desk_nominal),
-        z_flange_floor_m=float(env.z_flange_floor_m),
-        box_xy_margin_m=box_xy_margin_m,
     )
 
     def _mean(key: str) -> float:
@@ -371,7 +402,6 @@ def main() -> None:
             "mean_g2_cmds_per_ep": round(float(np.mean(g2_cmds)), 2),
         },
         "mujoco_nominal": mj_nominal,
-        "mujoco_inflated": mj_inflated,
     }
 
     if args.video_keyframes_from is not None:

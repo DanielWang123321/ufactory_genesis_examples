@@ -108,6 +108,7 @@ def main() -> None:
 
     # Instrument periodic metrics dump via runner.save / log interception.
     metrics_path = out_dir / "training_metrics.jsonl"
+    metrics_path.write_text("", encoding="utf-8")
     orig_log = runner.logger.log if hasattr(runner, "logger") and hasattr(runner.logger, "log") else None
     t_train0 = time.monotonic()
     last_log_snapshot: dict[str, Any] = {}

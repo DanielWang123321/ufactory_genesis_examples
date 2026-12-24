@@ -24,6 +24,7 @@ from examples.rl.sim2real_pick_place.box_geometry import (
     solve_ik_dls,
 )
 from examples.rl.sim2real_pick_place.rl_runner import (
+    G2_CAUGHT_SUPPRESS_MARGIN_MM,
     G2CommandThrottler,
     SafetyGuard,
     _read_currents_a,
@@ -191,7 +192,6 @@ def test_safety_guard_accept_and_reject() -> None:
         z_desk_m=-0.0061,
         box_spec=spec,
         include_box=True,
-        box_xy_margin_m=0.025,
         gripper_drive_rad=gripper_g2_gap_m_to_sim_drive(spec.cube_size_m),
     )
     guard = SafetyGuard(
@@ -218,8 +218,8 @@ def test_safety_guard_accept_and_reject() -> None:
     # Reject pose embedded inside box_wall_ny
     res_col = guard.validate_step(
         action_xyz=np.zeros(3),
-        ee_setpoint_m=np.array([0.30, 0.175, 0.25]),
-        ee_pos_m=np.array([0.30, 0.175, 0.25]),
+        ee_setpoint_m=np.array([0.30, 0.200, 0.25]),
+        ee_pos_m=np.array([0.30, 0.200, 0.25]),
         q_current_rad=q_ok,
         aligned_yaw_deg=0.0,
         box_yaw_deg=15.0,
@@ -316,12 +316,9 @@ def test_g2_height_gate_block_descent_and_read_currents() -> None:
 
     th = G2CommandThrottler(initial_gap_m=0.084, action_scale_gap_m=0.008, deadband_mm=2.0, min_interval_s=0.10)
     th.reset(initial_gap_m=0.084, now_s=0.0)
-    for i in range(1, 10):
-        th.step(-1.0, i * 0.04, min_gap_override_m=0.050)
-    assert th.gap_cmd_m >= 0.050 - 1e-9
-    # Once override is lifted (at grasp height), closing continues past 50 mm.
-    th.step(-1.0, 0.50, min_gap_override_m=None)
-    assert th.gap_cmd_m < 0.050
+    assert th.step(-1.0, 0.20) == 76
+    assert th.step(-1.0, 0.35, suppress_close_below_mm=70.0) is None
+    assert th.step(1.0, 0.50, suppress_close_below_mm=70.0) is None or th.gap_cmd_m >= 0.070
 
     spec = BoxTaskSpec.from_packaging_yaml()
     urdf = compose_calibrated_urdf(DEFAULT_EXPECTED_SN)
@@ -330,7 +327,6 @@ def test_g2_height_gate_block_descent_and_read_currents() -> None:
         z_desk_m=-0.0061,
         box_spec=spec,
         include_box=True,
-        box_xy_margin_m=0.025,
         gripper_drive_rad=gripper_g2_gap_m_to_sim_drive(spec.cube_size_m),
     )
     guard = SafetyGuard(
@@ -385,7 +381,6 @@ def test_four_post_hardware_runner_fixes() -> None:
         z_desk_m=-0.0061,
         box_spec=spec,
         include_box=True,
-        box_xy_margin_m=0.025,
         gripper_drive_rad=gripper_g2_gap_m_to_sim_drive(spec.cube_size_m),
     )
     guard = SafetyGuard(
@@ -422,14 +417,17 @@ def test_four_post_hardware_runner_fixes() -> None:
     )
     assert not res_165.accepted and res_165.reason.startswith("joint_jump_")
 
-    # Fix 2: suppress mid-carry closing commands below current g2_mm while allowing opening commands.
+    # Fix 2: suppress closing/equal/within-margin commands while caught, allowing genuine release (> g_mm + 2 mm).
     th = G2CommandThrottler(initial_gap_m=0.028, action_scale_gap_m=0.008, deadband_mm=2.0, min_interval_s=0.10)
     th.reset(initial_gap_m=0.028, now_s=0.0)
-    assert th.step(-1.0, 0.20, suppress_close_below_mm=28.0) is None
-    assert th.step(-1.0, 0.40, suppress_close_below_mm=28.0) is None
-    th.gap_cmd_m = 0.028
-    open_cmd = th.step(1.0, 0.60, suppress_close_below_mm=28.0)
-    assert open_cmd is not None and open_cmd >= 30
+    sup = 28.0 + G2_CAUGHT_SUPPRESS_MARGIN_MM
+    assert th.step(-1.0, 0.20, suppress_close_below_mm=sup) is None
+    assert th.step(-1.0, 0.40, suppress_close_below_mm=sup) is None
+    th.gap_cmd_m = 0.026
+    assert th.step(0.25, 0.60, suppress_close_below_mm=sup) is None  # 28 mm == g_mm suppressed
+    assert th.step(0.25, 0.80, suppress_close_below_mm=sup) is None  # 30 mm == g_mm + 2 mm suppressed
+    open_cmd = th.step(0.25, 1.00, suppress_close_below_mm=sup)  # 32 mm > 30 mm allowed
+    assert open_cmd == 32
 
     # Fix 3: reject spurious status=2 while jaws are still wide open (e.g. 62 mm).
     assert is_g2_caught_valid(2, 62.0) is False
@@ -442,26 +440,20 @@ def test_four_post_hardware_runner_fixes() -> None:
     assert is_spawn_zone_cleared(
         pre_xy,
         SimpleNamespace(valid=False, reason="no red cube candidate found", cube_center_base_m=None),
-        ever_over_box=True,
     ) == (True, "empty")
     assert is_spawn_zone_cleared(
         pre_xy,
         SimpleNamespace(valid=False, reason="no red cube in spawn ROI", cube_center_base_m=None),
-        ever_over_box=True,
     ) == (True, "empty")
     assert is_spawn_zone_cleared(
         pre_xy,
         SimpleNamespace(valid=False, reason="insufficient valid cube depths: 3", cube_center_base_m=None),
-        ever_over_box=True,
     ) == (False, "indeterminate:insufficient valid cube depths: 3")
     assert is_spawn_zone_cleared(
-        pre_xy, SimpleNamespace(valid=True, reason="ok", cube_center_base_m=(0.35, -0.04, 0.01)), ever_over_box=True
+        pre_xy, SimpleNamespace(valid=True, reason="ok", cube_center_base_m=(0.35, -0.04, 0.01))
     ) == (False, "cube_still_at_origin")
     assert is_spawn_zone_cleared(
-        pre_xy, SimpleNamespace(valid=True, reason="ok", cube_center_base_m=(0.30, -0.16, 0.01)), ever_over_box=True
-    ) == (False, "cube_still_in_spawn_zone")
-    assert is_spawn_zone_cleared(
-        pre_xy, SimpleNamespace(valid=True, reason="ok", cube_center_base_m=(0.30, -0.16, 0.01)), ever_over_box=False
+        pre_xy, SimpleNamespace(valid=True, reason="ok", cube_center_base_m=(0.30, -0.16, 0.01))
     ) == (False, "cube_still_in_spawn_zone")
 
 
@@ -563,11 +555,6 @@ def test_rl_runner_hardware_fault_halts_without_reenable_open_or_retreat(
         _baud_checkset = True
         gripper_is_support_status = True
 
-        def get_gripper_status(self, *, check_baud: bool = True):
-            calls.append(("inner.get_gripper_status", check_baud))
-            assert check_baud is False
-            return 0, 0
-
     class _FakeArm:
         def __init__(self, ip: str, do_not_open: bool = False, is_radian: bool = True, baud_checkset: bool = True):
             calls.append(("init", {"ip": ip, "baud_checkset": baud_checkset}))
@@ -613,6 +600,11 @@ def test_rl_runner_hardware_fault_halts_without_reenable_open_or_retreat(
             assert check_baud is False
             return 0, 84
 
+        def get_gripper_status(self):
+            calls.append(("get_gripper_status", self._arm._baud_checkset))
+            assert self._arm._baud_checkset is False
+            return 0, 0
+
         def motion_enable(self, enable: bool = True) -> int:
             if fault_triggered:
                 self.post_fault_actions.append("motion_enable")
@@ -650,7 +642,10 @@ def test_rl_runner_hardware_fault_halts_without_reenable_open_or_retreat(
             self._q = [float(v) for v in angles[:6]]
             return 0
 
-        def set_gripper_g2_position(self, pos, speed=100, force=50, wait=False, wait_motion=False, check_baud=True):
+        def set_gripper_g2_position(
+            self, pos, speed=100, force=50, wait=False, timeout=5, wait_motion=False, check_baud=True
+        ):
+            _ = timeout
             nonlocal fault_triggered
             assert check_baud is False
             if self._in_servo_loop and fault_kind == "g2_cmd":
@@ -757,7 +752,6 @@ def test_safety_guard_rejects_nan_ik_and_substep_collision(monkeypatch) -> None:
         z_desk_m=-0.0061,
         box_spec=spec,
         include_box=True,
-        box_xy_margin_m=0.025,
         gripper_drive_rad=gripper_g2_gap_m_to_sim_drive(spec.cube_size_m),
     )
     guard = SafetyGuard(
@@ -885,9 +879,6 @@ def test_rl_runner_safety_and_exit_behaviors(tmp_path: Path, monkeypatch, scenar
         _baud_checkset = True
         gripper_is_support_status = True
 
-        def get_gripper_status(self, *, check_baud: bool = True):
-            return 0, 0
-
     class _FakeArm:
         def __init__(self, *_a, **_kw):
             self.axis = 6
@@ -922,6 +913,9 @@ def test_rl_runner_safety_and_exit_behaviors(tmp_path: Path, monkeypatch, scenar
         def get_gripper_g2_position(self, *, check_baud: bool = True):
             return 0, 84
 
+        def get_gripper_status(self):
+            return 0, 0
+
         def set_mode(self, mode: int) -> int:
             if self.guard_rejected:
                 self.post_reject_actions.append(f"set_mode({mode})")
@@ -952,8 +946,8 @@ def test_rl_runner_safety_and_exit_behaviors(tmp_path: Path, monkeypatch, scenar
             self._q = [float(v) for v in angles[:6]]
             return 0
 
-        def set_gripper_g2_position(self, pos, **_kw) -> int:
-            calls.append(("g2", (pos, self._in_servo_loop)))
+        def set_gripper_g2_position(self, pos, **kw) -> int:
+            calls.append(("g2", (pos, self._in_servo_loop, bool(kw.get("wait", False)))))
             if scenario == "init_g2_fail" and not self._in_servo_loop:
                 return 23
             if scenario == "post_g2_fail" and self._in_servo_loop and self.mode == 0:
@@ -1053,6 +1047,7 @@ def test_rl_runner_safety_and_exit_behaviors(tmp_path: Path, monkeypatch, scenar
             )
         assert servo_calls == 0
         assert ("set_state", 4) in calls
+        assert ("g2", (84.0, False, True)) in calls
         return
 
     if scenario == "post_g2_fail":
@@ -1074,6 +1069,7 @@ def test_rl_runner_safety_and_exit_behaviors(tmp_path: Path, monkeypatch, scenar
                     "1",
                 ]
             )
+        assert ("g2", (84.0, True, True)) in calls
         assert ("set_state", 4) in calls
         return
 
@@ -1246,7 +1242,6 @@ def test_rl_runner_grasp_and_release_evidence_reject_stall_and_outside_open(tmp_
         z_desk_m=-0.00625,
         box_spec=spec,
         include_box=True,
-        box_xy_margin_m=0.025,
         gripper_drive_rad=gripper_g2_gap_m_to_sim_drive(spec.cube_size_m),
     )
     q_over_box, _, _ = solve_ik_dls(backend, flange_target_matrix((0.30, 0.30, 0.42), 0.0), np.array(q_home))
@@ -1257,10 +1252,6 @@ def test_rl_runner_grasp_and_release_evidence_reject_stall_and_outside_open(tmp_
     class _FakeInner:
         _baud_checkset = True
         gripper_is_support_status = True
-
-        def get_gripper_status(self, *, check_baud: bool = True):
-            # Never report G2_STATUS_CAUGHT (0x02): always stopped (0x00).
-            return 0, 0
 
     class _FakeArm:
         def __init__(self, *_a, **_kw):
@@ -1300,6 +1291,10 @@ def test_rl_runner_grasp_and_release_evidence_reject_stall_and_outside_open(tmp_
                 return 0, 84
             # Closed stall gap near desk (26 mm) while over box -> then wide open (80 mm) once outside box.
             return 0, (26 if step_seq["i"] < 2 else 80)
+
+        def get_gripper_status(self):
+            # Never report G2_STATUS_CAUGHT (0x02): always stopped (0x00).
+            return 0, 0
 
         def set_mode(self, mode: int) -> int:
             self.mode = mode
@@ -1401,3 +1396,974 @@ def test_rl_runner_grasp_and_release_evidence_reject_stall_and_outside_open(tmp_
     assert trial["grasp_evidenced"] is False
     assert trial["release_evidenced"] is False
     assert trial["status"] == "timeout"
+
+
+def test_p1_1_physical_box_wall_and_dynamic_gripper_gap_guard() -> None:
+    from examples.rl.sim2real_pick_place.rl_runner import _compute_yaw_pair_deg
+
+    # Peek must be side-effect free and match step().
+    th = G2CommandThrottler(initial_gap_m=0.084, action_scale_gap_m=0.008, deadband_mm=2.0, min_interval_s=0.10)
+    th.reset(initial_gap_m=0.084, now_s=0.0)
+    peeked = th.peek_target_gap_m(-1.0)
+    assert peeked == pytest.approx(0.076)
+    assert th.gap_cmd_m == pytest.approx(0.084)
+    assert th.last_sent_mm == 84
+    assert th.last_send_t == pytest.approx(0.0)
+    assert th.step(-1.0, 0.20) == 76
+    assert th.gap_cmd_m == pytest.approx(peeked)
+
+    spec = BoxTaskSpec.from_packaging_yaml()
+    urdf = compose_calibrated_urdf(DEFAULT_EXPECTED_SN)
+    b_nom = build_collision_backend(
+        urdf,
+        z_desk_m=-0.0061,
+        box_spec=spec,
+        include_box=True,
+        gripper_drive_rad=gripper_g2_gap_m_to_sim_drive(spec.cube_size_m),
+    )
+
+    def _run_descend(backend, start_mm, steps, cube_yaw, *, gap_now_m: float, gap_target_m: float):
+        guard = SafetyGuard(
+            backend,
+            ws_x_m=(0.220, 0.540),
+            ws_y_m=(-0.250, 0.350),
+            z_flange_floor_m=0.18,
+            ws_z_max_m=0.440,
+        )
+        p0 = np.asarray(start_mm, dtype=np.float64) / 1000.0
+        aligned_yaw, box_yaw = _compute_yaw_pair_deg((0.350, 0.0), cube_yaw, spec.box_center_xy_m)
+        q, _, _ = solve_ik_dls(backend, flange_target_matrix(p0, 45.0), np.zeros(6))
+        sp = p0.copy()
+        res = None
+        for _ in range(steps):
+            ee, _ = backend.body_pose_in_base("link6", q)
+            res = guard.validate_step(
+                action_xyz=np.array([0.0, 0.0, -1.0]),
+                ee_setpoint_m=sp,
+                ee_pos_m=ee,
+                q_current_rad=q,
+                aligned_yaw_deg=aligned_yaw,
+                box_yaw_deg=box_yaw,
+                block_descent=False,
+                g2_gap_now_m=gap_now_m,
+                g2_gap_target_m=gap_target_m,
+            )
+            if not res.accepted:
+                return res
+            q, sp = res.q_next, res.target_pos_m
+        return res
+
+    # Case 1: physical box wall rejects real penetration (-10.28 mm).
+    res_c1_nom = _run_descend(b_nom, (300.0, 220.0, 339.0), 2, 17.561, gap_now_m=0.030, gap_target_m=0.030)
+    assert res_c1_nom is not None and not res_c1_nom.accepted
+
+    # Case 2: 30 mm closed passes (+11.46 mm), while wide-open 84 mm (now or target) rejects.
+    # Note: gap 76 mm triggers even earlier at step 1 (8.76 mm < 10.0 mm), proving intermediate-gap sensitivity.
+    res_c2_30 = _run_descend(b_nom, (300.0, 242.5, 339.0), 3, 12.622, gap_now_m=0.030, gap_target_m=0.030)
+    assert res_c2_30 is not None and res_c2_30.accepted and res_c2_30.min_dist_mm == pytest.approx(11.46, abs=0.1)
+    res_c2_tgt84 = _run_descend(b_nom, (300.0, 242.5, 339.0), 3, 12.622, gap_now_m=0.030, gap_target_m=0.084)
+    assert res_c2_tgt84 is not None and not res_c2_tgt84.accepted and "gap84mm" in res_c2_tgt84.reason
+    res_c2_now84 = _run_descend(b_nom, (300.0, 242.5, 339.0), 3, 12.622, gap_now_m=0.084, gap_target_m=0.076)
+    assert (
+        res_c2_now84 is not None
+        and not res_c2_now84.accepted
+        and ("gap84mm" in res_c2_now84.reason or "gap76mm" in res_c2_now84.reason)
+    )
+    # Direct end-pose check at 84 mm confirms true penetration (-6.96 mm) is caught.
+    r_c2_end84 = b_nom.check(res_c2_30.q_next, stage="t", gripper_drive=gripper_g2_gap_m_to_sim_drive(0.084))
+    assert r_c2_end84.colliding and r_c2_end84.min_distance_m * 1000.0 == pytest.approx(-6.96, abs=0.1)
+
+
+@pytest.mark.parametrize(
+    ("mode", "end_g_code", "end_g_mm", "end_gs_code", "end_g_status", "expect_abort", "expect_status"),
+    [
+        ("live", 0, 30, 0, 2, True, "aborted"),
+        ("live", 0, 30, 0, 0, True, "aborted"),
+        ("live", 23, 30, 0, 2, True, "hardware_fault"),
+        ("live", 0, 84, 0, 0, False, "timeout"),
+        ("air-test", 0, 15, 0, 0, False, "timeout"),
+        ("air-test", 0, 30, 0, 2, True, "aborted"),
+    ],
+)
+def test_p1_3_timeout_holding_halts_without_opening_or_retreating(
+    monkeypatch,
+    tmp_path: Path,
+    mode: str,
+    end_g_code: int,
+    end_g_mm: int,
+    end_gs_code: int,
+    end_g_status: int,
+    expect_abort: bool,
+    expect_status: str,
+) -> None:
+    import json
+    import sys
+    import types
+
+    import examples.rl.sim2real_pick_place.rl_runner as runner_mod
+    from examples.rl.sim2real_pick_place.perception import CubeDetection
+
+    ckpt_path = _make_verified_dummy_checkpoint(tmp_path / "ckpt")
+    out_dir = tmp_path / f"out_{mode}_{end_g_code}_{end_g_mm}_{end_g_status}"
+
+    spec = BoxTaskSpec.from_packaging_yaml()
+    urdf = compose_calibrated_urdf(DEFAULT_EXPECTED_SN)
+    backend = build_collision_backend(urdf, z_desk_m=-0.008, box_spec=spec, include_box=True)
+    q_scan, _, _ = solve_ik_dls(backend, flange_target_matrix((0.32, 0.0, 0.38), 0.0), np.zeros(6))
+
+    post_loop_actions: list[str] = []
+    calls: list[tuple[str, object]] = []
+
+    class _FakeArm:
+        def __init__(self, *args, **kwargs):
+            self.axis = 6
+            self.device_type = 6
+            self.version = "2.5.0"
+            self.error_code = 0
+            self.warn_code = 0
+            self.state = 2
+            self.mode = 0
+            self.tcp_offset = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+            self.tcp_load = [0.874, [0.0, 0.0, 60.0]]
+            self.collision_sensitivity = 2
+            self.motor_enable_states = [1] * 6
+            self.motor_brake_states = [1] * 6
+            self.currents = [0.1] * 6
+            self._q = q_scan.tolist()
+            self._g2_pos = 84
+            self._g2_status = 0
+            self._in_servo = False
+            self._loop_done = False
+            self._servo_steps = 0
+            self._opened_after_loop = False
+            self._arm = types.SimpleNamespace(_baud_checkset=False, gripper_is_support_status=True)
+
+        def set_baud_checkset_enable(self, enable: bool) -> int:
+            self._arm._baud_checkset = enable
+            return 0
+
+        def get_robot_sn(self):
+            return 0, "TEST_SN_001"
+
+        def get_gripper_err_code(self, *, check_baud: bool = True):
+            return 0, 0
+
+        def get_joint_states(self, is_radian: bool = True, num: int = 3):
+            return 0, [self._q + [0.0], [0.0] * 7, [0.0] * 7]
+
+        def get_gripper_g2_position(self, *, check_baud: bool = True):
+            if self._opened_after_loop:
+                return 0, self._g2_pos
+            if self._loop_done:
+                return end_g_code, end_g_mm
+            if self._in_servo:
+                return 0, end_g_mm
+            return 0, self._g2_pos
+
+        def get_gripper_status(self):
+            if self._opened_after_loop:
+                return 0, self._g2_status
+            if self._loop_done:
+                return end_gs_code, end_g_status
+            if self._in_servo:
+                return 0, end_g_status
+            return 0, self._g2_status
+
+        def set_mode(self, mode_val: int) -> int:
+            if self._loop_done:
+                post_loop_actions.append(f"set_mode({mode_val})")
+            self.mode = mode_val
+            if mode_val == 1:
+                self._in_servo = True
+                self._loop_done = False
+                self._servo_steps = 0
+                self._opened_after_loop = False
+            else:
+                self._in_servo = False
+            return 0
+
+        def set_state(self, state_val: int) -> int:
+            calls.append(("set_state", state_val))
+            if self._loop_done and state_val == 0:
+                post_loop_actions.append("set_state(0)")
+            self.state = 2 if state_val == 0 else state_val
+            return 0
+
+        def get_state(self):
+            return 0, self.state
+
+        def set_servo_angle(self, angle, speed=0.5, is_radian=True, wait=True) -> int:
+            if self._loop_done:
+                post_loop_actions.append("set_servo_angle")
+            self._q = [float(v) for v in angle[:6]]
+            return 0
+
+        def set_servo_angle_j(self, angles, is_radian=True) -> int:
+            self._q = [float(v) for v in angles[:6]]
+            self._servo_steps += 1
+            if self._servo_steps >= 1:
+                self._loop_done = True
+            return 0
+
+        def set_gripper_g2_position(
+            self, pos, speed=100, force=50, wait=False, timeout=5, wait_motion=False, check_baud=True
+        ):
+            _ = (speed, force, wait, timeout, wait_motion, check_baud)
+            self._g2_pos = int(round(float(pos)))
+            self._g2_status = 0
+            if self._loop_done:
+                self._opened_after_loop = True
+                post_loop_actions.append(f"set_gripper_g2_position({pos})")
+            return 0
+
+        def disconnect(self) -> None:
+            calls.append(("disconnect", None))
+
+    fake_xarm_pkg = types.ModuleType("xarm")
+    fake_wrapper = types.ModuleType("xarm.wrapper")
+    fake_wrapper.XArmAPI = _FakeArm  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "xarm", fake_xarm_pkg)
+    monkeypatch.setitem(sys.modules, "xarm.wrapper", fake_wrapper)
+
+    class _FakeCam:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(runner_mod, "RealSenseCamera", _FakeCam)
+    monkeypatch.setattr(runner_mod, "verify_live_d435_calibration", lambda *a, **kw: None)
+    monkeypatch.setattr(
+        runner_mod, "prepare_arm_for_motion", lambda arm, mode=0: (arm.set_mode(mode), arm.set_state(0))
+    )
+    monkeypatch.setattr(runner_mod.time, "sleep", lambda _s: None)
+    det_ok = CubeDetection(
+        valid=True,
+        reason="ok",
+        cube_center_base_m=(0.35, -0.05, 0.00875),
+        cube_top_z_m=0.02375,
+        cube_height_m=0.030,
+        cube_yaw_deg=0.0,
+        z_desk_m=-0.00625,
+    )
+    monkeypatch.setattr(
+        runner_mod,
+        "_wait_for_live_cube",
+        lambda *a, **kw: (det_ok, np.zeros((2, 2, 3), dtype=np.uint8), np.zeros((2, 2), dtype=np.float32)),
+    )
+    monkeypatch.setattr(
+        runner_mod.TabletopCubePerceptor,
+        "capture_and_detect",
+        lambda self, cam, t, warmup=4, samples=3: (
+            det_ok,
+            np.zeros((2, 2, 3), dtype=np.uint8),
+            np.zeros((2, 2), dtype=np.float32),
+            None,
+        ),
+    )
+    monkeypatch.setattr(
+        runner_mod.SafetyGuard,
+        "validate_step",
+        lambda self, **_kw: runner_mod.GuardResult(
+            True, q_scan.copy(), np.array([0.32, 0.0, 0.38]), 0.0, 50.0, "a<->b", "ok", (q_scan.copy(),)
+        ),
+    )
+    monkeypatch.setattr(runner_mod.G2CommandThrottler, "step", lambda self, *a, **kw: None)
+
+    argv = [
+        "--checkpoint",
+        str(ckpt_path),
+        "--mode",
+        mode,
+        "--confirm-motion",
+        "--ip",
+        "192.0.2.10",
+        "--expected-sn",
+        "TEST_SN_001",
+        "--out-dir",
+        str(out_dir),
+        "--trials",
+        "2",
+        "--max-steps",
+        "1",
+    ]
+    if expect_abort:
+        with pytest.raises(RuntimeError):
+            runner_mod.main(argv)
+        assert post_loop_actions == []
+        assert ("set_state", 4) in calls
+    else:
+        runner_mod.main(argv)
+        assert "set_gripper_g2_position(84.0)" in post_loop_actions
+        assert "set_servo_angle" in post_loop_actions
+
+    summary = json.loads(next(out_dir.glob("*/summary.json")).read_text(encoding="utf-8"))
+    assert summary["trials"][0]["status"] == expect_status
+    if expect_abort:
+        assert len(summary["trials"]) == 1
+    else:
+        assert len(summary["trials"]) == 2
+
+
+@pytest.mark.parametrize("scenario", ["empty_claw_flyover", "below_rim_release", "valid_in_box_release"])
+def test_p1_4_release_requires_in_box_transition_above_rim(
+    monkeypatch,
+    tmp_path: Path,
+    scenario: str,
+) -> None:
+    import json
+    import sys
+    import types
+
+    import examples.rl.sim2real_pick_place.rl_runner as runner_mod
+    from examples.rl.sim2real_pick_place.box_geometry import (
+        _urdf_drive_joint_z_from_link6,
+        g2_pad_heights_below_link6_m,
+    )
+    from examples.rl.sim2real_pick_place.perception import CubeDetection
+
+    ckpt_path = _make_verified_dummy_checkpoint(tmp_path / "ckpt")
+    out_dir = tmp_path / f"out_{scenario}"
+
+    spec = BoxTaskSpec.from_packaging_yaml()
+    urdf = compose_calibrated_urdf(DEFAULT_EXPECTED_SN)
+    backend = build_collision_backend(urdf, z_desk_m=-0.008, box_spec=spec, include_box=True)
+    pad_below, _ = g2_pad_heights_below_link6_m(
+        spec.cube_size_m, drive_z_from_link6_m=_urdf_drive_joint_z_from_link6(urdf)
+    )
+    rim_z = spec.rim_z_m(-0.008)
+    q_scan, _, _ = solve_ik_dls(backend, flange_target_matrix((0.32, 0.0, 0.38), 0.0), np.zeros(6))
+
+    # Build step-by-step (ee_pos_m, g2_mm, g2_status) trajectories.
+    if scenario == "empty_claw_flyover":
+        # Repro from review_041_recheck P1-4: caught outside, opened at Y=80/120 mm, empty flyover at Y=224 mm.
+        traj = [
+            ((0.30, 0.02, 0.40), 28, 2),
+            ((0.30, 0.04, 0.40), 28, 2),
+            ((0.30, 0.08, 0.40), 55, 0),
+            ((0.30, 0.12, 0.40), 80, 0),
+            ((0.30, 0.224, 0.40), 80, 0),
+            ((0.30, 0.224, 0.40), 80, 0),
+            ((0.30, 0.224, 0.40), 80, 0),
+            ((0.30, 0.224, 0.40), 80, 0),
+            ((0.30, 0.224, 0.40), 80, 0),
+        ]
+    elif scenario == "below_rim_release":
+        # Pad center sits 5 mm below rim_z (previously allowed by rim_z - 0.010).
+        z_below_rim_flange = rim_z - 0.005 + pad_below
+        traj = [
+            ((0.30, 0.25, z_below_rim_flange), 28, 2),
+            ((0.30, 0.25, z_below_rim_flange), 35, 1),
+            ((0.30, 0.25, z_below_rim_flange), 45, 1),
+            ((0.30, 0.25, z_below_rim_flange), 60, 0),
+            ((0.30, 0.25, z_below_rim_flange), 84, 0),
+        ]
+    else:
+        # Carried into box above rim, opened past 40 mm in box, finished opening to 58 mm while retreating.
+        traj = [
+            ((0.30, 0.10, 0.42), 28, 2),
+            ((0.30, 0.24, 0.42), 28, 2),
+            ((0.30, 0.25, 0.42), 33, 1),
+            ((0.30, 0.25, 0.42), 42, 1),
+            ((0.30, 0.21, 0.42), 58, 1),
+        ]
+
+    step_idx = {"i": 0}
+
+    class _FakeArm:
+        def __init__(self, *args, **kwargs):
+            self.axis = 6
+            self.device_type = 6
+            self.version = "2.5.0"
+            self.error_code = 0
+            self.warn_code = 0
+            self.state = 2
+            self.mode = 0
+            self.tcp_offset = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+            self.tcp_load = [0.874, [0.0, 0.0, 60.0]]
+            self.collision_sensitivity = 2
+            self.motor_enable_states = [1] * 6
+            self.motor_brake_states = [1] * 6
+            self.currents = [0.1] * 6
+            self._q = q_scan.tolist()
+            self._in_servo = False
+            self._g2_pos = 84
+            self._g2_status = 0
+            self._arm = types.SimpleNamespace(_baud_checkset=False, gripper_is_support_status=True)
+
+        def set_baud_checkset_enable(self, enable: bool) -> int:
+            self._arm._baud_checkset = enable
+            return 0
+
+        def get_robot_sn(self):
+            return 0, "TEST_SN_001"
+
+        def get_gripper_err_code(self, *, check_baud: bool = True):
+            return 0, 0
+
+        def get_joint_states(self, is_radian: bool = True, num: int = 3):
+            return 0, [self._q + [0.0], [0.0] * 7, [0.0] * 7]
+
+        def get_gripper_g2_position(self, *, check_baud: bool = True):
+            if self._in_servo:
+                idx = min(step_idx["i"], len(traj) - 1)
+                return 0, traj[idx][1]
+            return 0, self._g2_pos
+
+        def get_gripper_status(self):
+            if self._in_servo:
+                idx = min(step_idx["i"], len(traj) - 1)
+                return 0, traj[idx][2]
+            return 0, self._g2_status
+
+        def set_mode(self, mode_val: int) -> int:
+            self.mode = mode_val
+            self._in_servo = mode_val == 1
+            return 0
+
+        def set_state(self, state_val: int) -> int:
+            self.state = 2 if state_val == 0 else state_val
+            return 0
+
+        def get_state(self):
+            return 0, self.state
+
+        def set_servo_angle(self, angle, speed=0.5, is_radian=True, wait=True) -> int:
+            self._q = [float(v) for v in angle[:6]]
+            return 0
+
+        def set_servo_angle_j(self, angles, is_radian=True) -> int:
+            self._q = [float(v) for v in angles[:6]]
+            return 0
+
+        def set_gripper_g2_position(
+            self, pos, speed=100, force=50, wait=False, timeout=5, wait_motion=False, check_baud=True
+        ):
+            _ = (speed, force, wait, timeout, wait_motion, check_baud)
+            self._g2_pos = int(round(float(pos)))
+            self._g2_status = 0
+            return 0
+
+        def disconnect(self) -> None:
+            pass
+
+    fake_xarm_pkg = types.ModuleType("xarm")
+    fake_wrapper = types.ModuleType("xarm.wrapper")
+    fake_wrapper.XArmAPI = _FakeArm  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "xarm", fake_xarm_pkg)
+    monkeypatch.setitem(sys.modules, "xarm.wrapper", fake_wrapper)
+
+    class _FakeCam:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(runner_mod, "RealSenseCamera", _FakeCam)
+    monkeypatch.setattr(runner_mod, "verify_live_d435_calibration", lambda *a, **kw: None)
+    monkeypatch.setattr(
+        runner_mod, "prepare_arm_for_motion", lambda arm, mode=0: (arm.set_mode(mode), arm.set_state(0))
+    )
+    monkeypatch.setattr(runner_mod.time, "sleep", lambda _s: None)
+    det_pre = CubeDetection(
+        valid=True,
+        reason="ok",
+        cube_center_base_m=(0.35, -0.05, 0.00875),
+        cube_top_z_m=0.02375,
+        cube_height_m=0.030,
+        cube_yaw_deg=0.0,
+        z_desk_m=-0.00625,
+    )
+    det_post_empty = CubeDetection(valid=False, reason=next(iter(runner_mod.EMPTY_SPAWN_REASONS)))
+    monkeypatch.setattr(
+        runner_mod,
+        "_wait_for_live_cube",
+        lambda *a, **kw: (det_pre, np.zeros((2, 2, 3), dtype=np.uint8), np.zeros((2, 2), dtype=np.float32)),
+    )
+    monkeypatch.setattr(
+        runner_mod.TabletopCubePerceptor,
+        "capture_and_detect",
+        lambda self, cam, t, warmup=4, samples=3: (
+            det_post_empty,
+            np.zeros((2, 2, 3), dtype=np.uint8),
+            np.zeros((2, 2), dtype=np.float32),
+            None,
+        ),
+    )
+
+    orig_body_pose = runner_mod.MujocoCollisionBackend.body_pose_in_base
+
+    def _patched_body_pose(self_b, link_name: str, q_val: np.ndarray):
+        pos, rot = orig_body_pose(self_b, link_name, q_val)
+        if link_name == "link6" and step_idx["i"] < len(traj):
+            # Only override inside servo loop once fake guard advances step_idx.
+            return np.asarray(traj[step_idx["i"]][0], dtype=np.float64), rot
+        return pos, rot
+
+    def _fake_validate(self_g, **_kw):
+        idx = min(step_idx["i"], len(traj) - 1)
+        pos = np.asarray(traj[idx][0], dtype=np.float64)
+        step_idx["i"] += 1
+        return runner_mod.GuardResult(True, q_scan.copy(), pos, 0.0, 50.0, "a<->b", "ok", (q_scan.copy(),))
+
+    monkeypatch.setattr(runner_mod.SafetyGuard, "validate_step", _fake_validate)
+    monkeypatch.setattr(runner_mod.G2CommandThrottler, "step", lambda self, *a, **kw: None)
+
+    # Patch body_pose_in_base only during servo steps via arm mode check.
+    in_servo_flag = {"on": False}
+    orig_prep = runner_mod.prepare_arm_for_motion
+
+    def _track_prep(arm, mode=0):
+        in_servo_flag["on"] = mode == 1
+        return orig_prep(arm, mode=mode)
+
+    monkeypatch.setattr(runner_mod, "prepare_arm_for_motion", _track_prep)
+    monkeypatch.setattr(
+        runner_mod.MujocoCollisionBackend,
+        "body_pose_in_base",
+        lambda self_b, link, q: (
+            _patched_body_pose(self_b, link, q)
+            if (in_servo_flag["on"] and link == "link6")
+            else orig_body_pose(self_b, link, q)
+        ),
+    )
+
+    runner_mod.main(
+        [
+            "--checkpoint",
+            str(ckpt_path),
+            "--mode",
+            "live",
+            "--confirm-motion",
+            "--ip",
+            "192.0.2.10",
+            "--expected-sn",
+            "TEST_SN_001",
+            "--out-dir",
+            str(out_dir),
+            "--max-steps",
+            str(len(traj)),
+        ]
+    )
+    summary = json.loads(next(out_dir.glob("*/summary.json")).read_text(encoding="utf-8"))
+    trial = summary["trials"][0]
+    if scenario == "valid_in_box_release":
+        assert trial["status"] == "completed"
+        assert trial["grasp_evidenced"] is True
+        assert trial["release_evidenced"] is True
+        assert summary["metrics"]["passed_trials"] == 1
+    else:
+        assert trial["status"] == "timeout"
+        assert trial["release_evidenced"] is False
+        assert summary["metrics"]["passed_trials"] == 0
+        if scenario == "below_rim_release":
+            assert trial["ever_over_box"] is False
+
+
+@pytest.mark.parametrize("fail_at", ["scan", "policy_start"])
+def test_p1_6_nan_ik_residual_rejected_before_motion(monkeypatch, tmp_path: Path, fail_at: str) -> None:
+    import sys
+    import types
+
+    import examples.rl.sim2real_pick_place.deterministic_pick_place as det_mod
+    import examples.rl.sim2real_pick_place.rl_runner as runner_mod
+    from examples.rl.sim2real_pick_place.box_geometry import validate_ik_solution
+    from examples.rl.sim2real_pick_place.perception import CubeDetection
+
+    q_ok = np.zeros(6, dtype=np.float64)
+    assert np.allclose(validate_ik_solution(q_ok, 0.0001, 0.05, label="ok"), q_ok)
+    for bad_q, bad_pe, bad_re in [
+        (q_ok, float("nan"), 0.0),
+        (q_ok, 0.0, float("nan")),
+        (q_ok, float("inf"), 0.0),
+        (np.array([0.0, float("nan"), 0.0, 0.0, 0.0, 0.0]), 0.0, 0.0),
+    ]:
+        with pytest.raises(RuntimeError, match="IK failed"):
+            validate_ik_solution(bad_q, bad_pe, bad_re, label="unit")
+
+    ckpt_path = _make_verified_dummy_checkpoint(tmp_path / "ckpt")
+    out_dir = tmp_path / f"out_{fail_at}"
+    spec = BoxTaskSpec.from_packaging_yaml()
+    urdf = compose_calibrated_urdf(DEFAULT_EXPECTED_SN)
+    backend = build_collision_backend(urdf, z_desk_m=-0.008, box_spec=spec, include_box=True)
+    q_scan, _, _ = solve_ik_dls(backend, flange_target_matrix((0.32, 0.0, 0.38), 0.0), np.zeros(6))
+
+    # Deterministic planner must also reject NaN IK residual.
+    det_ok = CubeDetection(
+        valid=True,
+        reason="ok",
+        cube_center_base_m=(0.35, -0.05, 0.00875),
+        cube_top_z_m=0.02375,
+        cube_height_m=0.030,
+        cube_yaw_deg=0.0,
+        z_desk_m=-0.00625,
+    )
+    if fail_at == "scan":
+        monkeypatch.setattr(det_mod, "solve_ik_dls", lambda *a, **kw: (q_scan.copy(), float("nan"), 0.0))
+        with pytest.raises(RuntimeError, match="SCAN IK failed"):
+            det_mod.plan_pick_place_trial(backend, urdf, spec, q_scan, det_ok)
+
+    moves: list[str] = []
+    modes: list[int] = []
+
+    class _FakeArm:
+        def __init__(self, *args, **kwargs):
+            self.axis = 6
+            self.device_type = 6
+            self.version = "2.5.0"
+            self.error_code = 0
+            self.warn_code = 0
+            self.state = 2
+            self.mode = 0
+            self.tcp_offset = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+            self.tcp_load = [0.874, [0.0, 0.0, 60.0]]
+            self.collision_sensitivity = 2
+            self.motor_enable_states = [1] * 6
+            self.motor_brake_states = [1] * 6
+            self.currents = [0.1] * 6
+            self._q = q_scan.tolist()
+            self._arm = types.SimpleNamespace(_baud_checkset=False, gripper_is_support_status=True)
+
+        def set_baud_checkset_enable(self, enable: bool) -> int:
+            self._arm._baud_checkset = enable
+            return 0
+
+        def get_robot_sn(self):
+            return 0, "TEST_SN_001"
+
+        def get_gripper_err_code(self, *, check_baud: bool = True):
+            return 0, 0
+
+        def get_joint_states(self, is_radian: bool = True, num: int = 3):
+            return 0, [self._q + [0.0], [0.0] * 7, [0.0] * 7]
+
+        def get_gripper_g2_position(self, *, check_baud: bool = True):
+            return 0, 84
+
+        def get_gripper_status(self):
+            return 0, 0
+
+        def set_mode(self, mode_val: int) -> int:
+            modes.append(mode_val)
+            self.mode = mode_val
+            return 0
+
+        def set_state(self, state_val: int) -> int:
+            self.state = 2 if state_val == 0 else state_val
+            return 0
+
+        def get_state(self):
+            return 0, self.state
+
+        def set_servo_angle(self, angle, speed=0.5, is_radian=True, wait=True) -> int:
+            moves.append("movej")
+            self._q = [float(v) for v in angle[:6]]
+            return 0
+
+        def set_gripper_g2_position(self, *args, **kwargs):
+            return 0
+
+        def disconnect(self) -> None:
+            pass
+
+    fake_xarm_pkg = types.ModuleType("xarm")
+    fake_wrapper = types.ModuleType("xarm.wrapper")
+    fake_wrapper.XArmAPI = _FakeArm  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "xarm", fake_xarm_pkg)
+    monkeypatch.setitem(sys.modules, "xarm.wrapper", fake_wrapper)
+
+    class _FakeCam:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(runner_mod, "RealSenseCamera", _FakeCam)
+    monkeypatch.setattr(
+        runner_mod, "prepare_arm_for_motion", lambda arm, mode=0: (arm.set_mode(mode), arm.set_state(0))
+    )
+    monkeypatch.setattr(runner_mod.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(
+        runner_mod.TabletopCubePerceptor,
+        "capture_and_detect",
+        lambda self, cam, t, warmup=4, samples=3: (
+            det_ok,
+            np.zeros((2, 2, 3), dtype=np.uint8),
+            np.zeros((2, 2), dtype=np.float32),
+            None,
+        ),
+    )
+
+    ik_calls = {"n": 0}
+
+    def _nan_ik(*args, **kwargs):
+        ik_calls["n"] += 1
+        if (fail_at == "scan" and ik_calls["n"] == 1) or (fail_at == "policy_start" and ik_calls["n"] == 2):
+            return q_scan.copy(), float("nan"), 0.0
+        return q_scan.copy(), 0.0, 0.0
+
+    monkeypatch.setattr(runner_mod, "solve_ik_dls", _nan_ik)
+
+    with pytest.raises(RuntimeError, match="IK failed"):
+        runner_mod.main(
+            [
+                "--checkpoint",
+                str(ckpt_path),
+                "--mode",
+                "air-test",
+                "--confirm-motion",
+                "--ip",
+                "192.0.2.10",
+                "--expected-sn",
+                "TEST_SN_001",
+                "--out-dir",
+                str(out_dir),
+                "--max-steps",
+                "2",
+            ]
+        )
+    assert 1 not in modes
+    assert len(moves) == (0 if fail_at == "scan" else 1)
+
+
+def test_p1_7_unified_min_clearance_validates_nan_and_negative() -> None:
+    from types import SimpleNamespace
+
+    import examples.rl.sim2real_pick_place.rl_runner as runner_mod
+
+    spec = BoxTaskSpec.from_packaging_yaml()
+    urdf = compose_calibrated_urdf(DEFAULT_EXPECTED_SN)
+    backend = build_collision_backend(urdf, z_desk_m=-0.008, box_spec=spec, include_box=True)
+
+    # SafetyGuard must reject NaN, inf, and negative clearances.
+    for bad in (float("nan"), float("inf"), float("-inf"), -0.001):
+        with pytest.raises(ValueError, match="min_clearance_m"):
+            SafetyGuard(
+                backend,
+                ws_x_m=(0.22, 0.54),
+                ws_y_m=(-0.25, 0.35),
+                z_flange_floor_m=0.176,
+                ws_z_max_m=0.440,
+                min_clearance_m=bad,
+            )
+
+    # CLI must reject NaN/inf/negative --min-clearance-mm and --inter-trial-wait-s before hardware connect.
+    for flag, val in (
+        ("--min-clearance-mm", "nan"),
+        ("--min-clearance-mm", "-1"),
+        ("--min-clearance-mm", "inf"),
+        ("--inter-trial-wait-s", "nan"),
+        ("--inter-trial-wait-s", "-0.5"),
+    ):
+        with pytest.raises(SystemExit):
+            runner_mod.main(["--ip", "192.0.2.10", flag, val])
+
+    # Default unified 3 mm clearance applies regardless of Z height (e.g., rejects 2.5 mm, accepts 3.5 mm).
+    q_seed = np.array([0.0, -0.35, -0.95, 0.0, 1.30, 0.0], dtype=np.float64)
+    q_ok, _, _ = solve_ik_dls(backend, flange_target_matrix((0.35, -0.04, 0.176), 0.0), q_seed)
+
+    class _StubBackend:
+        def __init__(self, dist_m: float):
+            self._dist_m = dist_m
+            self.model = backend.model
+
+        def body_pose_in_base(self, link: str, q: np.ndarray):
+            return backend.body_pose_in_base(link, q)
+
+        def check(self, q: np.ndarray, *, stage: str, gripper_drive: float | None = None):
+            _ = (q, stage, gripper_drive)
+            return SimpleNamespace(
+                min_distance_m=self._dist_m, colliding=False, link_a="left_finger", link_b="desk", environment=True
+            )
+
+    ee_low, _ = backend.body_pose_in_base("link6", q_ok)
+    g_reject = SafetyGuard(
+        _StubBackend(0.0025),  # type: ignore[arg-type]
+        ws_x_m=(0.22, 0.54),
+        ws_y_m=(-0.25, 0.35),
+        z_flange_floor_m=0.176,
+        ws_z_max_m=0.440,
+    )
+    assert g_reject.min_clearance_m == pytest.approx(0.003)
+    res_rej = g_reject.validate_step(
+        action_xyz=np.zeros(3),
+        ee_setpoint_m=ee_low,
+        ee_pos_m=ee_low,
+        q_current_rad=q_ok,
+        aligned_yaw_deg=0.0,
+        box_yaw_deg=0.0,
+    )
+    assert not res_rej.accepted and "<3.0mm" in res_rej.reason
+
+    g_accept = SafetyGuard(
+        _StubBackend(0.0035),  # type: ignore[arg-type]
+        ws_x_m=(0.22, 0.54),
+        ws_y_m=(-0.25, 0.35),
+        z_flange_floor_m=0.176,
+        ws_z_max_m=0.440,
+    )
+    res_ok = g_accept.validate_step(
+        action_xyz=np.zeros(3),
+        ee_setpoint_m=ee_low,
+        ee_pos_m=ee_low,
+        q_current_rad=q_ok,
+        aligned_yaw_deg=0.0,
+        box_yaw_deg=0.0,
+    )
+    assert res_ok.accepted
+
+
+def test_p2_3_dry_run_fails_closed_when_cube_detection_invalid(monkeypatch, tmp_path: Path) -> None:
+    import json
+    import sys
+    import types
+
+    import examples.rl.sim2real_pick_place.rl_runner as runner_mod
+    from examples.rl.sim2real_pick_place.perception import CubeDetection
+
+    ckpt_path = _make_verified_dummy_checkpoint(tmp_path / "ckpt")
+    out_dir = tmp_path / "out_dry_invalid"
+    spec = BoxTaskSpec.from_packaging_yaml()
+    urdf = compose_calibrated_urdf(DEFAULT_EXPECTED_SN)
+    backend = build_collision_backend(urdf, z_desk_m=-0.008, box_spec=spec, include_box=True)
+    q_scan, _, _ = solve_ik_dls(backend, flange_target_matrix((0.32, 0.0, 0.38), 0.0), np.zeros(6))
+
+    class _FakeArm:
+        def __init__(self, *args, **kwargs):
+            self.axis = 6
+            self.device_type = 6
+            self.version = "2.5.0"
+            self.error_code = 0
+            self.warn_code = 0
+            self.state = 2
+            self.mode = 0
+            self.tcp_offset = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+            self.tcp_load = [0.874, [0.0, 0.0, 60.0]]
+            self.collision_sensitivity = 2
+            self.motor_enable_states = [1] * 6
+            self.motor_brake_states = [1] * 6
+            self.currents = [0.1] * 6
+            self._q = q_scan.tolist()
+            self._arm = types.SimpleNamespace(_baud_checkset=False, gripper_is_support_status=True)
+
+        def set_baud_checkset_enable(self, enable: bool) -> int:
+            self._arm._baud_checkset = enable
+            return 0
+
+        def get_robot_sn(self):
+            return 0, "TEST_SN_001"
+
+        def get_gripper_err_code(self, *, check_baud: bool = True):
+            return 0, 0
+
+        def get_joint_states(self, is_radian: bool = True, num: int = 3):
+            return 0, [self._q + [0.0], [0.0] * 7, [0.0] * 7]
+
+        def get_gripper_g2_position(self, *, check_baud: bool = True):
+            return 0, 84
+
+        def get_gripper_status(self):
+            return 0, 0
+
+        def get_state(self):
+            return 0, self.state
+
+        def disconnect(self) -> None:
+            pass
+
+    fake_xarm_pkg = types.ModuleType("xarm")
+    fake_wrapper = types.ModuleType("xarm.wrapper")
+    fake_wrapper.XArmAPI = _FakeArm  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "xarm", fake_xarm_pkg)
+    monkeypatch.setitem(sys.modules, "xarm.wrapper", fake_wrapper)
+
+    class _FakeCam:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(runner_mod, "RealSenseCamera", _FakeCam)
+    monkeypatch.setattr(runner_mod.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(
+        runner_mod.TabletopCubePerceptor,
+        "capture_and_detect",
+        lambda self, cam, t, warmup=6, samples=3: (
+            CubeDetection(valid=False, reason="insufficient valid cube depths: 0"),
+            np.zeros((2, 2, 3), dtype=np.uint8),
+            np.zeros((2, 2), dtype=np.float32),
+            None,
+        ),
+    )
+
+    with pytest.raises(RuntimeError, match="dry-run cube perception failed"):
+        runner_mod.main(
+            [
+                "--checkpoint",
+                str(ckpt_path),
+                "--mode",
+                "dry-run",
+                "--ip",
+                "192.0.2.10",
+                "--expected-sn",
+                "TEST_SN_001",
+                "--out-dir",
+                str(out_dir),
+            ]
+        )
+
+    summary = json.loads(next(out_dir.glob("*/summary.json")).read_text(encoding="utf-8"))
+    assert summary["dry_run"]["cube_valid"] is False
+    assert "insufficient valid cube depths" in summary["dry_run"]["cube_reason"]
+    assert summary["dry_run"]["guard_accepted"] is True
+
+
+def test_p2_5_select_audit_subset_covers_fast_and_slow_episodes() -> None:
+    from examples.rl.sim2real_pick_place.rl.audit_policy import select_audit_subset
+
+    # Simulate 32 episodes ordered by completion time: 16 fast (60..75 steps) + 16 slow/timeout (76..200 steps).
+    lengths = list(range(60, 76)) + list(range(76, 91)) + [200]
+    trajs = [{"q_arm": np.zeros((n, 6), dtype=np.float32)} for n in lengths]
+
+    sub = select_audit_subset(trajs, 16)
+    sub_lengths = [int(t["q_arm"].shape[0]) for t in sub]
+    assert len(sub) == 16
+    assert len(set(sub_lengths)) == 16
+    assert min(sub_lengths) == 60
+    assert max(sub_lengths) == 200
+    assert sum(1 for n in sub_lengths if n >= 76) == 8
+
+    assert select_audit_subset(trajs, 0) == []
+    assert [int(t["q_arm"].shape[0]) for t in select_audit_subset(trajs, 1)] == [200]
+    assert len(select_audit_subset(trajs, 64)) == 32
+
+
+def test_p2_6_spawn_zone_aligned_across_box_geometry_perception_and_recipe() -> None:
+    import yaml
+
+    from examples.rl.sim2real_pick_place.box_geometry import SPAWN_X_RANGE_M, SPAWN_Y_RANGE_M
+    from examples.rl.sim2real_pick_place.perception import CubePerceptionConfig
+
+    recipe = yaml.safe_load((ROOT / "rl/recipe.yaml").read_text(encoding="utf-8"))
+    env_cfg = recipe["environment"]
+    assert SPAWN_X_RANGE_M == tuple(float(v) for v in env_cfg["spawn_x_range_m"])
+    assert SPAWN_Y_RANGE_M == tuple(float(v) for v in env_cfg["spawn_y_range_m"])
+    p_cfg = CubePerceptionConfig()
+    assert p_cfg.spawn_x_range_m == SPAWN_X_RANGE_M
+    assert p_cfg.spawn_y_range_m == SPAWN_Y_RANGE_M

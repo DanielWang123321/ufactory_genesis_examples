@@ -45,9 +45,10 @@ def test_box_spec_matches_packaging_showcase() -> None:
     assert spec.box_outer_size_m == pytest.approx((0.300, 0.200, 0.150))
     assert spec.box_center_xy_m == pytest.approx((0.300, 0.300))
     assert spec.release_bottom_clearance_m == pytest.approx(0.050)
-    obs = spec.build_obstacles(DEFAULT_DESK_Z_M, include_box=True, box_xy_margin_m=0.0)
+    obs = spec.build_obstacles(DEFAULT_DESK_Z_M, include_box=True)
     assert len(obs) == 6
-    assert {o.name for o in obs} == {
+    obs_map = {o.name: o for o in obs}
+    assert set(obs_map) == {
         "desk",
         "box_floor",
         "box_wall_ny",
@@ -55,11 +56,11 @@ def test_box_spec_matches_packaging_showcase() -> None:
         "box_wall_nx",
         "box_wall_px",
     }
-    obs_inflated = {o.name: o for o in spec.build_obstacles(DEFAULT_DESK_Z_M, include_box=True, box_xy_margin_m=0.025)}
-    wall_ny = obs_inflated["box_wall_ny"]
-    assert wall_ny.center_m[1] - wall_ny.size_m[1] / 2.0 == pytest.approx(0.175)
-    assert obs_inflated["box_floor"].size_m[0] == pytest.approx(0.350)
-    assert obs_inflated["box_floor"].size_m[1] == pytest.approx(0.250)
+    nom_ny = obs_map["box_wall_ny"]
+    assert nom_ny.center_m[1] - nom_ny.size_m[1] / 2.0 == pytest.approx(0.200)
+    assert nom_ny.center_m[1] + nom_ny.size_m[1] / 2.0 == pytest.approx(0.203)
+    assert obs_map["box_floor"].size_m[0] == pytest.approx(0.300)
+    assert obs_map["box_floor"].size_m[1] == pytest.approx(0.200)
 
 
 def test_symmetric_yaw_guarantees_small_wrist_twist() -> None:
@@ -196,13 +197,13 @@ def test_perception_ignores_larger_red_blob_outside_spawn_roi() -> None:
 def test_plan_rejects_cube_near_box_front_wall() -> None:
     spec = BoxTaskSpec.from_packaging_yaml()
     assert adaptive_arch_blend_radius_m(-0.120, spec) == pytest.approx(0.100, abs=1e-6)
-    assert adaptive_arch_blend_radius_m(0.095, spec) == pytest.approx(0.044, abs=1e-6)
+    assert adaptive_arch_blend_radius_m(0.095, spec) == pytest.approx(0.05775, abs=1e-6)
 
     urdf = compose_calibrated_urdf(DEFAULT_EXPECTED_SN)
     backend = build_collision_backend(urdf, z_desk_m=DEFAULT_DESK_Z_M, box_spec=spec, include_box=True)
     q_start = np.array([-0.006981, -0.553269, -0.44855, 0.003491, 1.001819, -0.003491], dtype=np.float64)
 
-    # Edge of tightened safe spawn zone (Y = +95 mm) passes with adaptive R = 44 mm.
+    # Edge of tightened safe spawn zone (Y = +95 mm) passes against nominal box wall with adaptive R = 57.75 mm.
     det_edge = CubeDetection(
         valid=True,
         reason="ok",
@@ -214,9 +215,9 @@ def test_plan_rejects_cube_near_box_front_wall() -> None:
     )
     plan_edge = plan_pick_place_trial(backend, urdf, spec, q_start, det_edge)
     assert len(plan_edge.preflight) == 8
-    assert plan_edge.blend_radius_m == pytest.approx(0.044, abs=1e-6)
+    assert plan_edge.blend_radius_m == pytest.approx(0.05775, abs=1e-6)
 
-    # Y = +120 mm infringes G2 right_outer_knuckle against inflated box wall (Y = 175 mm).
+    # Y = +120 mm stays rejected by safe spawn zone keep-in check.
     det_too_close = CubeDetection(
         valid=True,
         reason="ok",
@@ -307,15 +308,15 @@ def test_readonly_check_disables_baud_autocheck_and_fails_on_g2_status_error() -
     from examples.rl.sim2real_pick_place.deterministic_pick_place import _check_arm_and_g2_readonly
 
     baud_flags: list[bool] = []
-    status_calls: list[bool] = []
+    status_calls: list[int] = []
 
     class _Inner:
         _baud_checkset = True
         gripper_is_support_status = True
 
-        def get_gripper_status(self, *, check_baud: bool = True) -> tuple[int, int]:
-            status_calls.append(check_baud)
-            return (0, 0) if len(status_calls) == 1 else (23, 0)
+    def _get_status() -> tuple[int, int]:
+        status_calls.append(1)
+        return (0, 0) if len(status_calls) == 1 else (23, 0)
 
     arm = SimpleNamespace(
         axis=6,
@@ -334,6 +335,7 @@ def test_readonly_check_disables_baud_autocheck_and_fails_on_g2_status_error() -
         get_gripper_err_code=lambda *, check_baud=True: (assert_false(check_baud), 0)[1:] or (0, 0),
         get_joint_states=lambda is_radian=True, num=3: (0, [[0.0] * 7, [0.0] * 7, [0.0] * 7]),
         get_gripper_g2_position=lambda *, check_baud=True: (assert_false(check_baud), 84)[1:] or (0, 84),
+        get_gripper_status=_get_status,
     )
 
     def assert_false(val: bool) -> int:
@@ -345,8 +347,8 @@ def test_readonly_check_disables_baud_autocheck_and_fails_on_g2_status_error() -
 
     ok = _check_arm_and_g2_readonly(arm, "TEST_SN_001")
     assert ok["g2_status"] == 0
-    assert baud_flags == [False, False]
-    assert status_calls == [False]
+    assert baud_flags == [False]
+    assert len(status_calls) == 1
 
     with pytest.raises(RuntimeError, match="get_gripper_status failed"):
         _check_arm_and_g2_readonly(arm, "TEST_SN_001")
@@ -444,7 +446,7 @@ def test_blend_radius_clamped_and_oversized_explicit_rejected() -> None:
 def test_deterministic_g2_feedback_timeout_and_cli_trials_validation(monkeypatch) -> None:
     from types import SimpleNamespace
 
-    from examples.rl.sim2real_pick_place.deterministic_pick_place import _move_g2_and_trace, validate_cli_args
+    from examples.rl.sim2real_pick_place.deterministic_pick_place import _move_g2, validate_cli_args
 
     args_zero = build_arg_parser().parse_args(
         ["--mode", "live", "--confirm-motion", "--ip", "192.0.2.10", "--expected-sn", "TEST_SN_001", "--trials", "0"]
@@ -452,15 +454,59 @@ def test_deterministic_g2_feedback_timeout_and_cli_trials_validation(monkeypatch
     with pytest.raises(SystemExit, match="--trials must be >= 1"):
         validate_cli_args(args_zero)
 
-    arm = SimpleNamespace(
-        _arm=SimpleNamespace(get_gripper_status=lambda check_baud=False: (23, 0)),
-        set_baud_checkset_enable=lambda _v: 0,
-        set_gripper_g2_position=lambda **kw: 0,
-        get_gripper_g2_position=lambda check_baud=False: (23, 0),
-        get_gripper_status=lambda: (23, 0),
+    seen_calls: list[dict[str, object]] = []
+
+    def _make_arm(*, cmd_code: int = 0, sc: int = 0, status: int = 0, gc: int = 0, pos: int = 84):
+        def _set_pos(**kw):
+            seen_calls.append(dict(kw))
+            return cmd_code
+
+        return SimpleNamespace(
+            _arm=SimpleNamespace(get_gripper_status=lambda check_baud=False: (sc, status)),
+            set_baud_checkset_enable=lambda _v: 0,
+            set_gripper_g2_position=_set_pos,
+            get_gripper_g2_position=lambda check_baud=False: (gc, pos),
+            get_gripper_status=lambda: (sc, status),
+        )
+
+    # 1. SDK command / wait failure raises immediately.
+    with pytest.raises(RuntimeError, match="set_gripper_g2_position\\(84.0\\) failed"):
+        _move_g2(_make_arm(cmd_code=3), pos_mm=84.0, speed_mm_s=112, force=30, timeout_s=0.5)
+    assert seen_calls[-1]["wait"] is True
+    assert seen_calls[-1]["wait_motion"] is False
+    assert seen_calls[-1]["check_baud"] is False
+
+    # 2. Final position read failure (e.g. gc=23) raises rather than returning stale data.
+    with pytest.raises(RuntimeError, match="G2 feedback failed"):
+        _move_g2(_make_arm(sc=0, status=2, gc=23, pos=30), pos_mm=22.0, speed_mm_s=112, force=50)
+
+    # 3. Open/positioning move with require_reached=True rejects stuck/caught jaw (29 mm, CAUGHT).
+    with pytest.raises(RuntimeError, match="G2 did not reach target"):
+        _move_g2(
+            _make_arm(sc=0, status=2, gc=0, pos=29),
+            pos_mm=84.0,
+            speed_mm_s=112,
+            force=30,
+            require_reached=True,
+        )
+
+    # 4. Valid open (STOPPED, 83 mm) and valid grasp (CAUGHT, 30 mm) succeed.
+    res_open = _move_g2(
+        _make_arm(sc=0, status=0, gc=0, pos=83),
+        pos_mm=84.0,
+        speed_mm_s=112,
+        force=30,
+        require_reached=True,
     )
-    with pytest.raises(RuntimeError, match="G2 feedback failed or timed out"):
-        _move_g2_and_trace(arm, pos_mm=84.0, speed_mm_s=112, force=30, timeout_s=0.05)
+    assert res_open["final_mm"] == 83 and res_open["object_caught"] is False
+
+    res_close = _move_g2(
+        _make_arm(sc=0, status=2, gc=0, pos=30),
+        pos_mm=22.0,
+        speed_mm_s=112,
+        force=50,
+    )
+    assert res_close["final_mm"] == 30 and res_close["object_caught"] is True
 
 
 def test_deterministic_sn_mismatch_and_dry_run_detect_fail_closed(tmp_path: Path, monkeypatch) -> None:
@@ -508,6 +554,9 @@ def test_deterministic_sn_mismatch_and_dry_run_detect_fail_closed(tmp_path: Path
 
         def get_gripper_g2_position(self, *, check_baud: bool = True):
             return 0, 84
+
+        def get_gripper_status(self):
+            return 0, 0
 
         def set_state(self, state: int) -> int:
             calls.append(("set_state", state))

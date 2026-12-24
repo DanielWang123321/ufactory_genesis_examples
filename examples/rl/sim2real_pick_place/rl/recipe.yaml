@@ -29,7 +29,6 @@ environment:
   workspace_x_m: [0.220, 0.540]
   workspace_y_m: [-0.250, 0.350]
   workspace_z_max_m: 0.440
-  box_xy_margin_m: 0.025
   rim_clearance_m: 0.040
   carry_j6_clamp_deg: 35.0
   release_gap_m: 0.055

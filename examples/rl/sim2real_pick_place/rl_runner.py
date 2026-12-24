@@ -38,7 +38,6 @@ from ufactory.hardware.xarm import (
 from ufactory.safety.adapters.mujoco import MujocoCollisionBackend
 
 from examples.rl.sim2real_pick_place.box_geometry import (
-    DEFAULT_BOX_XY_MARGIN_M,
     DEFAULT_CAMERA_SN,
     DEFAULT_DESK_Z_M,
     DEFAULT_EXPECTED_SN,
@@ -46,6 +45,7 @@ from examples.rl.sim2real_pick_place.box_geometry import (
     DEFAULT_MOVEJ_SPEED_RAD_S,
     G2_DEFAULT_SPEED_MM_S,
     G2_STATUS_CAUGHT,
+    G2_STATUS_STOPPED,
     MAX_ABS_J4_DEG,
     MIN_COLLISION_CLEARANCE_M,
     SCAN_FLANGE_POS_M,
@@ -61,13 +61,14 @@ from examples.rl.sim2real_pick_place.box_geometry import (
     g2_pad_heights_below_link6_m,
     resolve_d435_color_extrinsic,
     solve_ik_dls,
+    validate_ik_solution,
     verify_live_d435_calibration,
 )
 from examples.rl.sim2real_pick_place.deterministic_pick_place import (
     EMPTY_SPAWN_REASONS,
     _check_arm_and_g2_readonly,
     _countdown_wait,
-    _read_g2_status,
+    _move_g2,
     _save_frame,
     _wait_for_live_cube,
 )
@@ -81,6 +82,9 @@ NUM_ACTIONS = 4
 G2_OPEN_GAP_M = 0.084
 G2_CLOSE_FLOOR_GAP_M = 0.015
 G2_MAX_CAUGHT_GAP_MM = 40.0
+G2_CAUGHT_SUPPRESS_MARGIN_MM = 2.0
+DEFAULT_RL_MIN_CLEARANCE_MM = 3.0
+DEFAULT_RL_MIN_CLEARANCE_M = DEFAULT_RL_MIN_CLEARANCE_MM / 1000.0
 AIR_TEST_Z_OFFSET_M = 0.080
 DEFAULT_CHECKPOINT = Path(__file__).resolve().parents[3] / "outputs/rl/model_1200.pt"
 _HARDWARE_ABORT_PREFIXES: tuple[str, ...] = ("poll_error_", "set_servo_angle_j_code_", "g2_cmd_code_")
@@ -96,15 +100,38 @@ def is_g2_caught_valid(
     return is_g2_object_caught(g2_status, g2_mm, max_gap_mm=max_caught_gap_mm)
 
 
+def _classify_timeout_end(
+    mode: str,
+    g_code: int,
+    g_mm: float,
+    gs_code: int,
+    g_status: int,
+    *,
+    open_clear_gap_mm: float = 55.0,
+) -> str | None:
+    """Return an abort reason when a timed-out rollout may still hold an object or G2 feedback fails."""
+    if int(g_code) != 0 or int(gs_code) != 0:
+        return f"poll_error_timeout_end_{int(g_code)}_{int(gs_code)}"
+    try:
+        gap_mm = float(g_mm)
+    except (TypeError, ValueError):
+        return "poll_error_timeout_end_invalid_gap"
+    if not math.isfinite(gap_mm):
+        return "poll_error_timeout_end_nonfinite_gap"
+    if is_g2_caught_valid(int(g_status), gap_mm):
+        return f"timeout_holding_g2_{int(round(gap_mm))}mm"
+    if mode == "live" and gap_mm < float(open_clear_gap_mm):
+        return f"timeout_unconfirmed_release_g2_{int(round(gap_mm))}mm"
+    return None
+
+
 def is_spawn_zone_cleared(
     pre_xy_m: tuple[float, float],
     post_det: CubeDetection,
     *,
-    ever_over_box: bool,
     same_spot_tol_m: float = 0.035,
 ) -> tuple[bool, str]:
     """Distinguish confirmed empty spawn, indeterminate perception failures, and residual cube."""
-    _ = ever_over_box
     if not post_det.valid or post_det.cube_center_base_m is None:
         reason = str(getattr(post_det, "reason", "") or "").strip()
         if reason in EMPTY_SPAWN_REASONS:
@@ -262,21 +289,21 @@ class G2CommandThrottler:
         self.last_sent_mm = int(round(self.gap_cmd_m * 1000.0))
         self.last_send_t = float(now_s)
 
+    def peek_target_gap_m(self, action_gap: float) -> float:
+        """Compute the next clipped command gap without mutating throttler state."""
+        clipped = max(-1.0, min(1.0, float(action_gap)))
+        return max(self.min_gap_m, min(self.max_gap_m, self.gap_cmd_m + clipped * self.action_scale_gap_m))
+
     def step(
         self,
         action_gap: float,
         now_s: float,
         *,
-        min_gap_override_m: float | None = None,
         suppress_close_below_mm: float | None = None,
     ) -> int | None:
-        clipped = max(-1.0, min(1.0, float(action_gap)))
-        eff_min_gap = (
-            max(self.min_gap_m, float(min_gap_override_m)) if min_gap_override_m is not None else self.min_gap_m
-        )
-        self.gap_cmd_m = max(eff_min_gap, min(self.max_gap_m, self.gap_cmd_m + clipped * self.action_scale_gap_m))
+        self.gap_cmd_m = self.peek_target_gap_m(action_gap)
         target_mm = int(round(self.gap_cmd_m * 1000.0))
-        if suppress_close_below_mm is not None and target_mm < float(suppress_close_below_mm):
+        if suppress_close_below_mm is not None and target_mm <= float(suppress_close_below_mm):
             return None
         if abs(target_mm - self.last_sent_mm) >= self.deadband_mm and (now_s - self.last_send_t) >= (
             self.min_interval_s - 1e-9
@@ -321,9 +348,11 @@ class SafetyGuard:
         max_step_jump_rad: float = 0.15,
         max_ik_pos_err_m: float = 0.001,
         max_ik_rot_err_deg: float = 0.5,
-        carry_min_clearance_m: float = MIN_COLLISION_CLEARANCE_M,
-        near_desk_min_clearance_m: float = 0.001,
+        min_clearance_m: float = DEFAULT_RL_MIN_CLEARANCE_M,
     ) -> None:
+        min_clear = float(min_clearance_m)
+        if not math.isfinite(min_clear) or min_clear < 0.0:
+            raise ValueError(f"min_clearance_m must be finite and >= 0, got {min_clearance_m!r}")
         self.backend = backend
         self.ws_x_m = (float(ws_x_m[0]), float(ws_x_m[1]))
         self.ws_y_m = (float(ws_y_m[0]), float(ws_y_m[1]))
@@ -339,8 +368,7 @@ class SafetyGuard:
         self.max_step_jump_rad = float(max_step_jump_rad)
         self.max_ik_pos_err_m = float(max_ik_pos_err_m)
         self.max_ik_rot_err_deg = float(max_ik_rot_err_deg)
-        self.carry_min_clearance_m = float(carry_min_clearance_m)
-        self.near_desk_min_clearance_m = float(near_desk_min_clearance_m)
+        self.min_clearance_m = min_clear
 
     def validate_step(
         self,
@@ -353,6 +381,8 @@ class SafetyGuard:
         box_yaw_deg: float,
         block_descent: bool = False,
         interp_substeps: int = 4,
+        g2_gap_now_m: float | None = None,
+        g2_gap_target_m: float | None = None,
     ) -> GuardResult:
         q_cur = np.asarray(q_current_rad, dtype=np.float64).reshape(6)
         sp = np.asarray(ee_setpoint_m, dtype=np.float64).reshape(3)
@@ -369,6 +399,23 @@ class SafetyGuard:
             and math.isfinite(float(box_yaw_deg))
         ):
             return GuardResult(False, q_cur, sp, 0.0, -math.inf, "", "non_finite_input")
+
+        raw_gaps: list[float] = []
+        for g_opt in (g2_gap_now_m, g2_gap_target_m):
+            if g_opt is None:
+                continue
+            g_val = float(g_opt)
+            if not math.isfinite(g_val):
+                return GuardResult(False, q_cur, sp, 0.0, -math.inf, "", "non_finite_g2_gap")
+            raw_gaps.append(max(0.0, min(G2_OPEN_GAP_M, g_val)))
+        gaps_to_check: list[float] = []
+        if raw_gaps:
+            min_g, max_g = min(raw_gaps), max(raw_gaps)
+            if min_g < 0.030 < max_g:
+                raw_gaps.append(0.030)
+            for g_val in raw_gaps:
+                if all(abs(g_val - prev) > 1e-4 for prev in gaps_to_check):
+                    gaps_to_check.append(g_val)
 
         target = sp + a_xyz * self.action_scale_xyz_m
         target[0] = np.clip(target[0], self.ws_x_m[0], self.ws_x_m[1])
@@ -457,29 +504,52 @@ class SafetyGuard:
             fk_arr = np.asarray(fk_sub, dtype=np.float64).reshape(3)
             if not np.all(np.isfinite(fk_arr)):
                 return GuardResult(False, q_cur, sp, yaw_deg, -math.inf, "", f"substep_{sub}_fk_non_finite")
-            col = self.backend.check(q_sub, stage="rl_step")
-            if not math.isfinite(col.min_distance_m):
-                return GuardResult(False, q_cur, sp, yaw_deg, -math.inf, "", f"substep_{sub}_collision_non_finite")
-            pair = f"{col.link_a}<->{col.link_b}"
-            d_mm = float(col.min_distance_m) * 1000.0
-            if d_mm < min_d_mm:
-                min_d_mm = d_mm
-                closest_pair = pair
-            min_req_m = (
-                self.near_desk_min_clearance_m
-                if float(fk_arr[2]) <= self.z_flange_floor_m + 0.015
-                else self.carry_min_clearance_m
-            )
-            if col.colliding or float(col.min_distance_m) < min_req_m:
-                return GuardResult(
-                    False,
-                    q_cur,
-                    sp,
-                    yaw_deg,
-                    d_mm,
-                    pair,
-                    f"substep_{sub}_clearance_{d_mm:.2f}mm<{min_req_m * 1000:.1f}mm_{pair}",
-                )
+            min_req_m = self.min_clearance_m
+            if gaps_to_check:
+                for g_m in gaps_to_check:
+                    col = self.backend.check(
+                        q_sub,
+                        stage="rl_step",
+                        gripper_drive=gripper_g2_gap_m_to_sim_drive(g_m),
+                    )
+                    if not math.isfinite(col.min_distance_m):
+                        return GuardResult(
+                            False, q_cur, sp, yaw_deg, -math.inf, "", f"substep_{sub}_collision_non_finite"
+                        )
+                    pair = f"{col.link_a}<->{col.link_b}"
+                    d_mm = float(col.min_distance_m) * 1000.0
+                    if d_mm < min_d_mm:
+                        min_d_mm = d_mm
+                        closest_pair = pair
+                    if col.colliding or float(col.min_distance_m) < min_req_m:
+                        return GuardResult(
+                            False,
+                            q_cur,
+                            sp,
+                            yaw_deg,
+                            d_mm,
+                            pair,
+                            f"substep_{sub}_gap{g_m * 1000:.0f}mm_clearance_{d_mm:.2f}mm<{min_req_m * 1000:.1f}mm_{pair}",
+                        )
+            else:
+                col = self.backend.check(q_sub, stage="rl_step")
+                if not math.isfinite(col.min_distance_m):
+                    return GuardResult(False, q_cur, sp, yaw_deg, -math.inf, "", f"substep_{sub}_collision_non_finite")
+                pair = f"{col.link_a}<->{col.link_b}"
+                d_mm = float(col.min_distance_m) * 1000.0
+                if d_mm < min_d_mm:
+                    min_d_mm = d_mm
+                    closest_pair = pair
+                if col.colliding or float(col.min_distance_m) < min_req_m:
+                    return GuardResult(
+                        False,
+                        q_cur,
+                        sp,
+                        yaw_deg,
+                        d_mm,
+                        pair,
+                        f"substep_{sub}_clearance_{d_mm:.2f}mm<{min_req_m * 1000:.1f}mm_{pair}",
+                    )
             substeps.append(q_sub)
         return GuardResult(True, q_next, target, yaw_deg, min_d_mm, closest_pair, "ok", tuple(substeps))
 
@@ -619,21 +689,27 @@ def _run_dry_run_check(
     q_pstart, pe_p, re_p = solve_ik_dls(
         backend, flange_target_matrix(policy_start_pos, start_yaw), q_arm, max_abs_j6_deg=52.0
     )
-    if pe_p > 0.001 or re_p > 0.3:
-        raise RuntimeError(f"dry-run policy start IK failed: {pe_p * 1000:.2f} mm / {re_p:.2f} deg")
+    q_pstart = validate_ik_solution(
+        q_pstart, pe_p, re_p, label="dry-run policy start", max_pos_err_m=0.001, max_rot_err_deg=0.3
+    )
     preflight_pstart = check_segment_clearance(
         backend, q_arm, q_pstart, label="scan->policy_start", min_clearance_m=MIN_COLLISION_CLEARANCE_M
     )
     ee_pstart, _ = backend.body_pose_in_base("link6", q_pstart)
     ee_pstart_obs = ee_pstart - np.array([0.0, 0.0, float(air_offset_m)], dtype=np.float64)
     box_rel = (box_spec.box_center_xy_m[0], box_spec.box_center_xy_m[1], z_release_tip_m)
+    obs_g2_status = (
+        G2_STATUS_CAUGHT
+        if is_g2_caught_valid(g2_status, float(g2_gap_mm))
+        else (G2_STATUS_STOPPED if (int(g2_status) & 0x03) == G2_STATUS_CAUGHT else int(g2_status))
+    )
     obs = build_policy_obs(
         q_arm_rad=q_pstart,
         qd_arm_rad_s=np.zeros(6, dtype=np.float64),
         ee_pos_m=ee_pstart_obs,
         ee_vel_m_s=np.zeros(3, dtype=np.float64),
         g2_gap_mm=g2_gap_mm,
-        g2_status=g2_status,
+        g2_status=obs_g2_status,
         cube_xy_obs_m=cube_xy_obs,
         cube_top_z_obs_m=cube_top_z_obs,
         box_release_pos_m=box_rel,
@@ -649,6 +725,12 @@ def _run_dry_run_check(
         t0 = time.perf_counter()
         act = infer_action_deterministic(actor, obs, device=device)
         times_ms.append((time.perf_counter() - t0) * 1000.0)
+    dry_gap_now_m = max(0.0, min(G2_OPEN_GAP_M, float(g2_gap_mm) / 1000.0))
+    dry_action_scale_gap_m = float(cfg["environment"].get("action_scale_gap_m", 0.008))
+    dry_target_gap_m = max(
+        G2_CLOSE_FLOOR_GAP_M,
+        min(G2_OPEN_GAP_M, dry_gap_now_m + max(-1.0, min(1.0, float(act[3]))) * dry_action_scale_gap_m),
+    )
     gr = guard.validate_step(
         action_xyz=act[:3],
         ee_setpoint_m=ee_pstart,
@@ -656,9 +738,12 @@ def _run_dry_run_check(
         q_current_rad=q_pstart,
         aligned_yaw_deg=aligned_yaw,
         box_yaw_deg=box_yaw,
+        g2_gap_now_m=dry_gap_now_m,
+        g2_gap_target_m=dry_target_gap_m,
     )
     return {
         "cube_valid": bool(det.valid),
+        "cube_reason": str(det.reason),
         "cube_obs_mm": [round(cube_xy_obs[0] * 1000.0, 2), round(cube_xy_obs[1] * 1000.0, 2)],
         "aligned_yaw_deg": round(aligned_yaw, 2),
         "start_yaw_deg": round(start_yaw, 2),
@@ -691,8 +776,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--inter-trial-wait-s", type=float, default=0.0)
     parser.add_argument("--speed-scale", type=float, default=1.0)
     parser.add_argument("--max-steps", type=int, default=200)
-    parser.add_argument("--box-xy-margin-m", type=float, default=None)
-    parser.add_argument("--near-desk-clearance-mm", type=float, default=1.0)
+    parser.add_argument("--min-clearance-mm", type=float, default=DEFAULT_RL_MIN_CLEARANCE_MM)
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     parser.add_argument(
         "--out-dir",
@@ -716,6 +800,10 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit("--trials must be >= 1")
     if int(args.max_steps) < 1:
         raise SystemExit("--max-steps must be >= 1")
+    if not math.isfinite(float(args.min_clearance_mm)) or float(args.min_clearance_mm) < 0.0:
+        raise SystemExit("--min-clearance-mm must be finite and >= 0")
+    if not math.isfinite(float(args.inter_trial_wait_s)) or float(args.inter_trial_wait_s) < 0.0:
+        raise SystemExit("--inter-trial-wait-s must be finite and >= 0")
 
     air_offset_m = AIR_TEST_Z_OFFSET_M if args.mode == "air-test" else 0.0
     run_dir = args.out_dir / f"{args.mode}_{time.strftime('%Y%m%d_%H%M%S')}"
@@ -745,6 +833,10 @@ def main(argv: list[str] | None = None) -> None:
     ws_x = tuple(float(v) for v in env_cfg.get("workspace_x_m", [0.220, 0.540]))
     ws_y = tuple(float(v) for v in env_cfg.get("workspace_y_m", [-0.250, 0.350]))
     ws_z_max = float(env_cfg.get("workspace_z_max_m", 0.440))
+    cfg_spawn_x = tuple(float(v) for v in env_cfg.get("spawn_x_range_m", SPAWN_X_RANGE_M))
+    cfg_spawn_y = tuple(float(v) for v in env_cfg.get("spawn_y_range_m", SPAWN_Y_RANGE_M))
+    spawn_x_range = (max(SPAWN_X_RANGE_M[0], cfg_spawn_x[0]), min(SPAWN_X_RANGE_M[1], cfg_spawn_x[1]))
+    spawn_y_range = (max(SPAWN_Y_RANGE_M[0], cfg_spawn_y[0]), min(SPAWN_Y_RANGE_M[1], cfg_spawn_y[1]))
 
     t_link6_cam, loaded_calib = resolve_d435_color_extrinsic(
         urdf_path,
@@ -753,18 +845,12 @@ def main(argv: list[str] | None = None) -> None:
         expected_robot_sn=args.expected_sn,
         require_robot_sn=(args.mode in ("air-test", "live")),
     )
-    box_xy_margin_m = (
-        float(args.box_xy_margin_m)
-        if args.box_xy_margin_m is not None
-        else float(env_cfg.get("box_xy_margin_m", DEFAULT_BOX_XY_MARGIN_M))
-    )
 
     backend = build_collision_backend(
         urdf_path,
         z_desk_m=z_desk_nominal,
         box_spec=box_spec,
         include_box=True,
-        box_xy_margin_m=box_xy_margin_m,
         gripper_drive_rad=gripper_g2_gap_m_to_sim_drive(box_spec.cube_size_m),
     )
     guard = SafetyGuard(
@@ -777,11 +863,17 @@ def main(argv: list[str] | None = None) -> None:
         action_scale_xyz_m=float(env_cfg.get("action_scale_xyz_m", 0.012)),
         speed_scale=float(args.speed_scale),
         setpoint_leash_m=float(env_cfg.get("setpoint_leash_m", 0.030)),
-        spawn_y_max_m=float(env_cfg.get("spawn_y_range_m", [-0.210, 0.095])[1]),
+        spawn_y_max_m=float(spawn_y_range[1]),
         box_cy_m=box_spec.box_center_xy_m[1],
-        near_desk_min_clearance_m=float(args.near_desk_clearance_mm) / 1000.0,
+        min_clearance_m=float(args.min_clearance_mm) / 1000.0,
     )
-    perceptor = TabletopCubePerceptor(CubePerceptionConfig(desk_z_prior_m=z_desk_nominal))
+    perceptor = TabletopCubePerceptor(
+        CubePerceptionConfig(
+            desk_z_prior_m=z_desk_nominal,
+            spawn_x_range_m=spawn_x_range,
+            spawn_y_range_m=spawn_y_range,
+        )
+    )
 
     from xarm.wrapper import XArmAPI
 
@@ -839,6 +931,8 @@ def main(argv: list[str] | None = None) -> None:
                     json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
                 )
                 print("[DRY_RUN]", json.dumps(dry_report, ensure_ascii=False))
+                if not dry_report["cube_valid"]:
+                    raise RuntimeError(f"dry-run cube perception failed: {dry_report['cube_reason']}")
                 if not dry_report["guard_accepted"]:
                     raise RuntimeError(f"dry-run safety guard rejected first action: {dry_report['guard_reason']}")
                 return
@@ -847,13 +941,12 @@ def main(argv: list[str] | None = None) -> None:
             motion_session_active = True
             prepare_arm_for_motion(arm, mode=MODE_POSITION)
             q_scan, pe_s, re_s = solve_ik_dls(backend, flange_target_matrix(SCAN_FLANGE_POS_M, 0.0), q_cur)
-            if pe_s > 0.001 or re_s > 0.3:
-                raise RuntimeError(f"SCAN IK failed: {pe_s * 1000:.2f} mm / {re_s:.2f} deg")
+            q_scan = validate_ik_solution(q_scan, pe_s, re_s, label="SCAN", max_pos_err_m=0.001, max_rot_err_deg=0.3)
             _movej_checked(arm, backend, q_scan, label="start->scan")
-            init_g2_code = _send_g2_async(arm, 84)
-            if init_g2_code != 0:
-                raise RuntimeError(f"initial G2 open failed: code={init_g2_code}")
-            time.sleep(0.9)
+            try:
+                _move_g2(arm, pos_mm=84.0, speed_mm_s=G2_DEFAULT_SPEED_MM_S, force=50, require_reached=True)
+            except RuntimeError as exc:
+                raise RuntimeError(f"initial G2 open failed: {exc}") from exc
 
             trial_results: list[dict[str, Any]] = []
             half_in_x = box_spec.box_outer_size_m[0] * 0.5 - box_spec.box_wall_thickness_m - 0.015
@@ -896,9 +989,7 @@ def main(argv: list[str] | None = None) -> None:
                     float(det.cube_center_base_m[1]),
                     float(det.cube_center_base_m[2]),
                 )
-                if not (
-                    SPAWN_X_RANGE_M[0] <= cx <= SPAWN_X_RANGE_M[1] and SPAWN_Y_RANGE_M[0] <= cy <= SPAWN_Y_RANGE_M[1]
-                ):
+                if not (spawn_x_range[0] <= cx <= spawn_x_range[1] and spawn_y_range[0] <= cy <= spawn_y_range[1]):
                     msg = f"cube XY ({cx * 1000:.1f}, {cy * 1000:.1f}) mm outside safe spawn zone"
                     if int(args.trials) <= 1:
                         raise RuntimeError(msg)
@@ -946,8 +1037,9 @@ def main(argv: list[str] | None = None) -> None:
                 q_pstart, pe_p, re_p = solve_ik_dls(
                     backend, flange_target_matrix(policy_start_pos, start_yaw), q_scan, max_abs_j6_deg=52.0
                 )
-                if pe_p > 0.001 or re_p > 0.3:
-                    raise RuntimeError(f"policy start IK failed: {pe_p * 1000:.2f} mm / {re_p:.2f} deg")
+                q_pstart = validate_ik_solution(
+                    q_pstart, pe_p, re_p, label="policy start", max_pos_err_m=0.001, max_rot_err_deg=0.3
+                )
                 _movej_checked(arm, backend, q_pstart, label="scan->policy_start")
                 prepare_arm_for_motion(arm, mode=MODE_SERVO)
 
@@ -959,12 +1051,12 @@ def main(argv: list[str] | None = None) -> None:
                 throttler.reset(initial_gap_m=G2_OPEN_GAP_M, now_s=time.monotonic())
 
                 ever_over_box = False
-                ever_caught = False
-                g2_stall_count = 0
-                prev_g2_mm: float | None = None
+                carrying_cube = False
+                held_over_box = False
+                released_in_box = False
+                release_completed = False
                 press_protect_steps = 0
                 max_abs_currents_a = np.zeros(6, dtype=np.float64)
-                release_hold = 0
                 aborted_reason: str | None = None
                 step_log_path = run_dir / f"trial_{trial_idx:02d}_steps.jsonl"
                 t_trial0 = time.monotonic()
@@ -974,7 +1066,6 @@ def main(argv: list[str] | None = None) -> None:
                 caught_steps = 0
                 last_caught_ee_mm: list[float] | None = None
                 release_ee_mm: list[float] | None = None
-                last_ee_z_m = float(ee_sp[2])
 
                 with step_log_path.open("w", encoding="utf-8") as step_fh:
                     for step_i in range(1, int(args.max_steps) + 1):
@@ -982,7 +1073,7 @@ def main(argv: list[str] | None = None) -> None:
                         _assert_live_arm_healthy(arm)
                         js_code, js = arm.get_joint_states(is_radian=True, num=3)
                         g_code, g_mm = arm.get_gripper_g2_position(check_baud=False)
-                        gs_code, g_status = _read_g2_status(arm, check_baud=False)
+                        gs_code, g_status = arm.get_gripper_status()
                         if int(js_code) != 0 or int(g_code) != 0 or int(gs_code) != 0:
                             aborted_reason = f"poll_error_js{js_code}_g{g_code}_gs{gs_code}"
                             break
@@ -998,23 +1089,14 @@ def main(argv: list[str] | None = None) -> None:
                         ee_vel_lpf = 0.5 * ee_vel_lpf + 0.5 * ee_vel_raw
                         ee_prev = ee_now.copy()
 
-                        if (
-                            (not ever_over_box)
-                            and (18.0 <= float(g_mm) <= 32.0)
-                            and (throttler.gap_cmd_m < float(g_mm) / 1000.0 - 0.002)
-                            and (prev_g2_mm is not None and abs(float(g_mm) - prev_g2_mm) <= 1.0)
-                        ):
-                            g2_stall_count += 1
-                        else:
-                            g2_stall_count = 0
-                        prev_g2_mm = float(g_mm)
                         caught_hw = is_g2_caught_valid(g_status, float(g_mm))
-                        stalled_on_cube = (g2_stall_count >= 2) and (float(ee_now[2]) <= guard.z_flange_floor_m + 0.030)
-                        press_protect = caught_hw or stalled_on_cube
-                        ever_caught |= press_protect
-                        if press_protect:
+                        if caught_hw:
                             press_protect_steps += 1
-                        obs_g2_status = G2_STATUS_CAUGHT if press_protect else int(g_status)
+                        obs_g2_status = (
+                            G2_STATUS_CAUGHT
+                            if caught_hw
+                            else (G2_STATUS_STOPPED if (int(g_status) & 0x03) == G2_STATUS_CAUGHT else int(g_status))
+                        )
 
                         ee_now_obs = ee_now - np.array([0.0, 0.0, air_offset_m], dtype=np.float64)
                         obs = build_policy_obs(
@@ -1032,6 +1114,7 @@ def main(argv: list[str] | None = None) -> None:
                             cube_size_m=box_spec.cube_size_m,
                         )
                         act = infer_action_deterministic(actor, obs, device=args.device)
+                        g2_target_gap_m = throttler.peek_target_gap_m(float(act[3]))
                         gr = guard.validate_step(
                             action_xyz=act[:3],
                             ee_setpoint_m=ee_sp,
@@ -1039,7 +1122,9 @@ def main(argv: list[str] | None = None) -> None:
                             q_current_rad=q_arm,
                             aligned_yaw_deg=aligned_yaw,
                             box_yaw_deg=box_yaw,
-                            block_descent=press_protect,
+                            block_descent=caught_hw,
+                            g2_gap_now_m=float(g_mm) / 1000.0,
+                            g2_gap_target_m=g2_target_gap_m,
                         )
                         if not gr.accepted:
                             aborted_reason = f"guard_reject:{gr.reason}"
@@ -1059,14 +1144,10 @@ def main(argv: list[str] | None = None) -> None:
                         if aborted_reason is not None:
                             break
 
-                        min_gap_override = (
-                            0.050 if ((not ever_caught) and float(ee_now[2]) > guard.z_flange_floor_m + 0.025) else None
-                        )
-                        suppress_close_below = float(g_mm) if (caught_hw and not ever_over_box) else None
+                        suppress_close_below = float(g_mm) + G2_CAUGHT_SUPPRESS_MARGIN_MM if caught_hw else None
                         g2_sent_mm = throttler.step(
                             float(act[3]),
                             time.monotonic(),
-                            min_gap_override_m=min_gap_override,
                             suppress_close_below_mm=suppress_close_below,
                         )
                         if g2_sent_mm is not None:
@@ -1078,7 +1159,6 @@ def main(argv: list[str] | None = None) -> None:
                         ee_sp = gr.target_pos_m.copy()
                         prev_act = np.clip(act, -1.0, 1.0)
                         n_steps_done = step_i
-                        last_ee_z_m = float(ee_now[2])
                         if math.isfinite(gr.min_dist_mm):
                             min_dist_trial_mm = min(min_dist_trial_mm, float(gr.min_dist_mm))
                         if g2_sent_mm is not None:
@@ -1088,22 +1168,34 @@ def main(argv: list[str] | None = None) -> None:
                             abs(float(ee_now[0]) - box_spec.box_center_xy_m[0]) <= half_in_x
                             and abs(float(ee_now[1]) - box_spec.box_center_xy_m[1]) <= half_in_y
                         )
-                        over_box_now = (
-                            in_box_xy and float(ee_now[2]) - pad_center_below_m >= rim_z - 0.010 + air_offset_m
-                        )
+                        over_box_now = in_box_xy and float(ee_now[2]) - pad_center_below_m >= rim_z + air_offset_m
                         caught = caught_hw
+                        g_mm_f = float(g_mm)
                         ee_mm_rounded = [round(float(v) * 1000.0, 2) for v in ee_now]
                         if caught:
                             caught_steps += 1
                             last_caught_ee_mm = ee_mm_rounded
+                            carrying_cube = True
+                        elif not over_box_now and g_mm_f >= 35.0 and not released_in_box:
+                            carrying_cube = False
+                            held_over_box = False
+                            release_ee_mm = None
                         if over_box_now:
                             ever_over_box = True
-                        if over_box_now and release_ee_mm is None and float(g_mm) >= 31.0:
-                            release_ee_mm = ee_mm_rounded
-                        if over_box_now and float(g_mm) >= 55.0 and not caught:
-                            release_hold += 1
-                        else:
-                            release_hold = 0
+                            if carrying_cube and (caught or g_mm_f <= 32.0):
+                                held_over_box = True
+                            if (
+                                carrying_cube
+                                and held_over_box
+                                and not caught
+                                and release_ee_mm is None
+                                and g_mm_f >= 31.0
+                            ):
+                                release_ee_mm = ee_mm_rounded
+                            if carrying_cube and held_over_box and not caught and g_mm_f >= 40.0:
+                                released_in_box = True
+                        if released_in_box and not caught and g_mm_f >= 55.0:
+                            release_completed = True
 
                         step_fh.write(
                             json.dumps(
@@ -1113,7 +1205,7 @@ def main(argv: list[str] | None = None) -> None:
                                     "g2_mm": int(g_mm),
                                     "g2_status": int(g_status),
                                     "g2_sent_mm": g2_sent_mm,
-                                    "press_protect": press_protect,
+                                    "press_protect": caught_hw,
                                     "currents_a": [round(v, 3) for v in currents_a],
                                     "efforts_nm": [round(v, 3) for v in efforts_nm],
                                     "min_dist_mm": round(gr.min_dist_mm, 2),
@@ -1122,12 +1214,28 @@ def main(argv: list[str] | None = None) -> None:
                             )
                             + "\n"
                         )
-                        if release_hold >= 5:
+                        if release_completed:
                             break
 
                 motion_s = time.monotonic() - t_trial0
                 grasp_evidenced = bool(caught_steps > 0)
-                release_evidenced = bool(ever_over_box and release_ee_mm is not None and release_hold >= 5)
+                release_evidenced = bool(
+                    ever_over_box
+                    and held_over_box
+                    and released_in_box
+                    and release_ee_mm is not None
+                    and release_completed
+                )
+                if aborted_reason is None and not release_completed:
+                    end_g_code, end_g_mm = arm.get_gripper_g2_position(check_baud=False)
+                    end_gs_code, end_g_status = arm.get_gripper_status()
+                    aborted_reason = _classify_timeout_end(
+                        args.mode,
+                        end_g_code,
+                        end_g_mm,
+                        end_gs_code,
+                        end_g_status,
+                    )
                 hardware_fault = aborted_reason is not None and aborted_reason.startswith(_HARDWARE_ABORT_PREFIXES)
                 if aborted_reason is not None and not hardware_fault:
                     err_now = int(getattr(arm, "error_code", 0) or 0)
@@ -1141,6 +1249,15 @@ def main(argv: list[str] | None = None) -> None:
                         arm.set_state(REPORT_STATE_STOPPING)
                     except Exception:
                         pass
+                    post_clear_reason = (
+                        "skipped_hardware_fault"
+                        if hardware_fault
+                        else (
+                            "skipped_timeout_holding"
+                            if aborted_reason.startswith("timeout_")
+                            else "skipped_guard_reject"
+                        )
+                    )
                     rec = {
                         "trial": trial_idx,
                         "mode": args.mode,
@@ -1160,7 +1277,7 @@ def main(argv: list[str] | None = None) -> None:
                         "release_ee_mm": release_ee_mm if release_ee_mm is not None else last_caught_ee_mm,
                         "ever_over_box": ever_over_box,
                         "spawn_zone_cleared": False,
-                        "post_clear_reason": "skipped_hardware_fault" if hardware_fault else "skipped_guard_reject",
+                        "post_clear_reason": post_clear_reason,
                     }
                     trial_results.append(rec)
                     print("[TRIAL]", json.dumps(rec, ensure_ascii=False), flush=True)
@@ -1189,22 +1306,19 @@ def main(argv: list[str] | None = None) -> None:
                         flush=True,
                     )
                 prepare_arm_for_motion(arm, mode=MODE_POSITION)
-                post_g2_code = _send_g2_async(arm, 84)
-                if post_g2_code != 0:
+                try:
+                    _move_g2(arm, pos_mm=84.0, speed_mm_s=G2_DEFAULT_SPEED_MM_S, force=50, require_reached=True)
+                except RuntimeError as exc:
                     try:
                         arm.set_state(REPORT_STATE_STOPPING)
                     except Exception:
                         pass
-                    raise RuntimeError(f"post-trial G2 open failed: code={post_g2_code}")
-                time.sleep(0.5)
-                retreat_clearance_m = (
-                    0.001 if last_ee_z_m <= guard.z_flange_floor_m + 0.020 else MIN_COLLISION_CLEARANCE_M
-                )
+                    raise RuntimeError(f"post-trial G2 open failed: {exc}") from exc
                 _movej_checked(
                     arm,
                     backend,
                     q_scan,
-                    min_clearance_m=retreat_clearance_m,
+                    min_clearance_m=guard.min_clearance_m,
                     label="policy_end->scan",
                 )
                 if args.mode == "live":
@@ -1212,14 +1326,14 @@ def main(argv: list[str] | None = None) -> None:
                         cam, t_base_cam, warmup=2, samples=3
                     )
                     _save_frame(run_dir / f"trial_{trial_idx:02d}_post.npz", rgb_post, depth_post, det_post)
-                    cleared, clear_reason = is_spawn_zone_cleared(cube_xy_obs, det_post, ever_over_box=ever_over_box)
+                    cleared, clear_reason = is_spawn_zone_cleared(cube_xy_obs, det_post)
                 else:
                     cleared = False
                     clear_reason = "not_applicable_non_live"
                 rec = {
                     "trial": trial_idx,
                     "mode": args.mode,
-                    "status": "completed" if release_hold >= 5 else "timeout",
+                    "status": "completed" if release_completed else "timeout",
                     "aborted_reason": None,
                     "cube_obs_mm": [round(cx * 1000.0, 2), round(cy * 1000.0, 2)],
                     "cube_yaw_deg": round(float(det.cube_yaw_deg), 2),

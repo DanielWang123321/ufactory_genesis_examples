@@ -47,7 +47,6 @@ from examples.rl.sim2real_pick_place.box_geometry import (
     DEFAULT_PREGRASP_ABOVE_CUBE_M,
     G2_DEFAULT_SPEED_MM_S,
     G2_STATUS_CAUGHT,
-    G2_STATUS_MOVING,
     G2_STATUS_STOPPED,
     MAX_ABS_J6_DEG,
     MIN_COLLISION_CLEARANCE_M,
@@ -71,6 +70,7 @@ from examples.rl.sim2real_pick_place.box_geometry import (
     resolve_d435_color_extrinsic,
     solve_ik_dls,
     solve_symmetric_aligned_ik,
+    validate_ik_solution,
     verify_live_d435_calibration,
 )
 from examples.rl.sim2real_pick_place.perception import CubeDetection, CubePerceptionConfig, TabletopCubePerceptor
@@ -175,8 +175,7 @@ def plan_pick_place_trial(
         q_start,
         max_abs_j6_deg=MAX_ABS_J6_DEG,
     )
-    if pe_s > 0.0005 or re_s > 0.15:
-        raise RuntimeError(f"SCAN IK residual too large: {pe_s * 1000:.2f} mm / {re_s:.2f} deg")
+    q_scan = validate_ik_solution(q_scan, pe_s, re_s, label="SCAN")
 
     q_pregrasp, _, _, aligned_yaw = solve_symmetric_aligned_ik(
         backend,
@@ -190,8 +189,7 @@ def plan_pick_place_trial(
         q_pregrasp,
         max_abs_j6_deg=MAX_ABS_J6_DEG + 2.0,
     )
-    if pe_g > 0.0005 or re_g > 0.15:
-        raise RuntimeError(f"GRASP IK residual too large: {pe_g * 1000:.2f} mm / {re_g:.2f} deg")
+    q_grasp = validate_ik_solution(q_grasp, pe_g, re_g, label="GRASP")
 
     q_lift, pe_l, re_l = solve_ik_dls(
         backend,
@@ -199,8 +197,7 @@ def plan_pick_place_trial(
         q_grasp,
         max_abs_j6_deg=MAX_ABS_J6_DEG + 2.0,
     )
-    if pe_l > 0.0005 or re_l > 0.15:
-        raise RuntimeError(f"LIFT IK residual too large: {pe_l * 1000:.2f} mm / {re_l:.2f} deg")
+    q_lift = validate_ik_solution(q_lift, pe_l, re_l, label="LIFT")
 
     # Preserve J6 across the carry segment (bounded within ±35 deg) to avoid redundant wrist rotation.
     j6_carry_deg = max(-35.0, min(35.0, math.degrees(float(q_lift[5]))))
@@ -212,11 +209,10 @@ def plan_pick_place_trial(
         q_lift,
         max_abs_j6_deg=MAX_ABS_J6_DEG + 2.0,
     )
-    if pe_r > 0.0005 or re_r > 0.15:
-        raise RuntimeError(f"RELEASE IK residual too large: {pe_r * 1000:.2f} mm / {re_r:.2f} deg")
+    q_release = validate_ik_solution(q_release, pe_r, re_r, label="RELEASE")
 
     # Validate desk-approaching segments using the lowest fingertip position (cube gap)
-    # so wide-open 84 mm kinematics cannot mask a close-range desk collision.
+    # and also check actual open (84 mm) / pregrasp (55 mm) widths against real box walls.
     grasp_backend = build_collision_backend(
         urdf_path,
         z_desk_m=z_desk,
@@ -224,34 +220,82 @@ def plan_pick_place_trial(
         include_box=True,
         gripper_drive_rad=gripper_g2_gap_m_to_sim_drive(box_spec.cube_size_m),
     )
+    pregrasp_backend = build_collision_backend(
+        urdf_path,
+        z_desk_m=z_desk,
+        box_spec=box_spec,
+        include_box=True,
+        gripper_drive_rad=gripper_g2_gap_m_to_sim_drive(0.055),
+    )
     resolved_blend_m = (
         clamp_blend_radius_m(pos_grasp, pos_lift, pos_release, adaptive_arch_blend_radius_m(cy, box_spec))
         if blend_radius_m is None
         else float(blend_radius_m)
     )
     grasp_min_clearance_m = min(min_clearance_m, max(0.0025, grasp_tip_clearance_m + air_test_offset_m - 0.001))
+    scan_pregrasp_low = check_cartesian_segment_clearance(
+        grasp_backend,
+        pos_scan,
+        0.0,
+        pos_pregrasp,
+        aligned_yaw,
+        q_scan,
+        label="scan->pregrasp",
+        min_clearance_m=min_clearance_m,
+    )
+    scan_pregrasp_open = check_cartesian_segment_clearance(
+        backend,
+        pos_scan,
+        0.0,
+        pos_pregrasp,
+        aligned_yaw,
+        q_scan,
+        label="scan->pregrasp",
+        min_clearance_m=min_clearance_m,
+    )
+    scan_pregrasp_res = (
+        scan_pregrasp_open if scan_pregrasp_open.min_dist_mm < scan_pregrasp_low.min_dist_mm else scan_pregrasp_low
+    )
+    pregrasp_grasp_low = check_cartesian_segment_clearance(
+        grasp_backend,
+        pos_pregrasp,
+        aligned_yaw,
+        pos_grasp,
+        aligned_yaw,
+        q_pregrasp,
+        label="pregrasp->grasp",
+        min_clearance_m=grasp_min_clearance_m,
+    )
+    pregrasp_grasp_actual = check_cartesian_segment_clearance(
+        pregrasp_backend,
+        pos_pregrasp,
+        aligned_yaw,
+        pos_grasp,
+        aligned_yaw,
+        q_pregrasp,
+        label="pregrasp->grasp",
+        min_clearance_m=grasp_min_clearance_m,
+    )
+    pregrasp_grasp_res = (
+        pregrasp_grasp_actual
+        if pregrasp_grasp_actual.min_dist_mm < pregrasp_grasp_low.min_dist_mm
+        else pregrasp_grasp_low
+    )
+    release_open84 = backend.check(q_release, stage="release_open84")
+    if (
+        not math.isfinite(release_open84.min_distance_m)
+        or release_open84.colliding
+        or release_open84.min_distance_m < min_clearance_m
+    ):
+        raise RuntimeError(
+            f"Release open-84mm pose failed collision preflight: "
+            f"{release_open84.min_distance_m * 1000:.1f} mm < {min_clearance_m * 1000:.1f} mm "
+            f"({release_open84.link_a}<->{release_open84.link_b}, env={release_open84.environment})"
+        )
     preflight = (
         check_segment_clearance(backend, q_start, q_scan, label="start->scan", min_clearance_m=min_clearance_m),
-        check_cartesian_segment_clearance(
-            grasp_backend,
-            pos_scan,
-            0.0,
-            pos_pregrasp,
-            aligned_yaw,
-            q_scan,
-            label="scan->pregrasp",
-            min_clearance_m=min_clearance_m,
-        ),
-        check_cartesian_segment_clearance(
-            grasp_backend,
-            pos_pregrasp,
-            aligned_yaw,
-            pos_grasp,
-            aligned_yaw,
-            q_pregrasp,
-            label="pregrasp->grasp",
-            min_clearance_m=grasp_min_clearance_m,
-        ),
+        scan_pregrasp_res,
+        pregrasp_grasp_res,
         check_cartesian_segment_clearance(
             grasp_backend,
             pos_grasp,
@@ -325,18 +369,6 @@ def plan_pick_place_trial(
     )
 
 
-def _read_g2_status(arm: Any, *, check_baud: bool = False) -> tuple[int, int]:
-    if not check_baud:
-        disable_modbus_baud_autocheck(arm)
-        inner = getattr(arm, "_arm", None)
-        inner_fn = getattr(inner, "get_gripper_status", None)
-        if callable(inner_fn):
-            code, status = inner_fn(check_baud=False)
-            return int(code), int(status)
-    code, status = arm.get_gripper_status()
-    return int(code), int(status)
-
-
 def _check_arm_and_g2_readonly(arm: Any, expected_sn: str | None) -> dict[str, Any]:
     disable_modbus_baud_autocheck(arm)
     verify_controller_robot(arm, "xarm6_1305")
@@ -356,11 +388,10 @@ def _check_arm_and_g2_readonly(arm: Any, expected_sn: str | None) -> dict[str, A
     if int(g_code) != 0:
         raise RuntimeError(f"get_gripper_g2_position failed: {g_code}")
     tcp_offset = read_tcp_offset(arm)
-    gs_code, g_status = _read_g2_status(arm, check_baud=False)
+    gs_code, g_status = arm.get_gripper_status()
     if int(gs_code) != 0:
         raise RuntimeError(
-            f"get_gripper_status failed with check_baud=False: code={gs_code}; "
-            "verify G2 RS485 baudrate manually without automatic switching"
+            f"get_gripper_status failed: code={gs_code}; verify G2 RS485 baudrate manually without automatic switching"
         )
     return {
         "sn": str(sn),
@@ -448,80 +479,52 @@ def _move_linear(
         )
 
 
-def _move_g2_and_trace(
+def _move_g2(
     arm: Any,
     *,
     pos_mm: float,
     speed_mm_s: int,
     force: int,
     timeout_s: float = 3.0,
+    require_reached: bool = False,
+    pos_tol_mm: float = 5.0,
 ) -> dict[str, Any]:
-    """Command G2 at ``speed_mm_s`` (15..225 mm/s) without wait_move block, polling hardware status."""
+    """Command G2 via SDK ``wait=True`` and verify final status/position with a single read."""
     t0 = time.perf_counter()
     code = int(
         arm.set_gripper_g2_position(
             pos=float(pos_mm),
             speed=int(speed_mm_s),
             force=int(force),
-            wait=False,
+            wait=True,
+            timeout=float(timeout_s),
             wait_motion=False,
             check_baud=False,
         )
     )
     if code != 0:
         raise RuntimeError(f"set_gripper_g2_position({pos_mm}) failed: code={code}")
-    trace: list[tuple[float, int | None, int | None]] = []
-    seen_moving = False
-    done_count = 0
-    last_pos: int | None = None
-    last_status: int | None = None
-    last_state: int | None = None
-    last_sc: int | None = None
-    last_gc: int | None = None
-    completed = False
-    deadline = t0 + timeout_s
-    while time.perf_counter() < deadline:
-        sc, status = _read_g2_status(arm, check_baud=False)
-        gc, gp = arm.get_gripper_g2_position(check_baud=False)
-        last_sc = int(sc)
-        last_gc = int(gc)
-        elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        pos_val = int(gp) if last_gc == 0 else None
-        state_val: int | None = None
-        if last_sc == 0:
-            last_status = int(status)
-            state_val = last_status & 0x03
-            last_state = state_val
-        if pos_val is not None:
-            last_pos = pos_val
-        trace.append((round(elapsed_ms, 1), pos_val, state_val))
-        if state_val == G2_STATUS_MOVING:
-            seen_moving = True
-            done_count = 0
-        elif state_val in (G2_STATUS_STOPPED, G2_STATUS_CAUGHT) and (seen_moving or elapsed_ms >= 150.0):
-            done_count += 1
-            if done_count >= 2:
-                completed = True
-                break
-        else:
-            done_count = 0
-        time.sleep(0.025)
-    if not completed or last_status is None or last_pos is None:
+    sc, status = arm.get_gripper_status()
+    gc, gp = arm.get_gripper_g2_position(check_baud=False)
+    if int(sc) != 0 or int(gc) != 0:
+        raise RuntimeError(f"G2 feedback failed after move to {pos_mm} mm: status_code={sc}, pos_code={gc}")
+    final_status = int(status)
+    final_state = final_status & 0x03
+    final_pos = int(gp)
+    if require_reached and (final_state != G2_STATUS_STOPPED or abs(final_pos - float(pos_mm)) > float(pos_tol_mm)):
         raise RuntimeError(
-            f"G2 feedback failed or timed out for target {pos_mm} mm after {timeout_s:.2f}s "
-            f"(completed={completed}, last_sc={last_sc}, last_gc={last_gc}, "
-            f"last_pos={last_pos}, last_status={last_status})"
+            f"G2 did not reach target {pos_mm:.1f} mm: final_mm={final_pos}, "
+            f"g_state={final_state}, status={final_status}"
         )
     return {
         "cmd_mm": float(pos_mm),
         "speed_mm_s": int(speed_mm_s),
         "force": int(force),
-        "final_mm": last_pos,
-        "final_status": last_status,
-        "g_state": last_state,
-        "object_caught": last_state == G2_STATUS_CAUGHT,
+        "final_mm": final_pos,
+        "final_status": final_status,
+        "g_state": final_state,
+        "object_caught": final_state == G2_STATUS_CAUGHT,
         "duration_ms": round((time.perf_counter() - t0) * 1000.0, 1),
-        "trace": trace,
     }
 
 
@@ -547,7 +550,8 @@ def _wait_for_live_cube(
         if now - last_prompt_t >= prompt_interval_s:
             print(
                 f"[WAITING {trial_num}/{total_trials}] 未检测到抓区内红色方块（{det.reason}），"
-                "请放入安全区 X∈[275,505], Y∈[-210,95] mm 并撤手，等待中...",
+                f"请放入安全区 X∈[{SPAWN_X_RANGE_M[0] * 1000:.0f},{SPAWN_X_RANGE_M[1] * 1000:.0f}], "
+                f"Y∈[{SPAWN_Y_RANGE_M[0] * 1000:.0f},{SPAWN_Y_RANGE_M[1] * 1000:.0f}] mm 并撤手，等待中...",
                 flush=True,
             )
             last_prompt_t = now
@@ -735,7 +739,7 @@ def run(args: argparse.Namespace) -> None:
                 g_mode = int(arm.set_gripper_mode(0, check_baud=False))
                 if g_mode != 0:
                     raise RuntimeError(f"set_gripper_mode failed: {g_mode}")
-                gs_code, _ = _read_g2_status(arm, check_baud=False)
+                gs_code, _ = arm.get_gripper_status()
                 if int(gs_code) != 0:
                     raise RuntimeError(f"get_gripper_status failed: code={gs_code}")
                 if not bool(getattr(getattr(arm, "_arm", None), "gripper_is_support_status", False)):
@@ -746,10 +750,9 @@ def run(args: argparse.Namespace) -> None:
                     q_start,
                     max_abs_j6_deg=MAX_ABS_J6_DEG,
                 )
-                if pe > 0.0005 or re > 0.15:
-                    raise RuntimeError(f"Initial SCAN IK failed: {pe * 1000:.2f} mm / {re:.2f} deg")
+                q_scan_init = validate_ik_solution(q_scan_init, pe, re, label="Initial SCAN")
                 check_segment_clearance(backend, q_start, q_scan_init, label="init->scan")
-                _move_g2_and_trace(arm, pos_mm=84.0, speed_mm_s=args.g2_speed, force=30)
+                _move_g2(arm, pos_mm=84.0, speed_mm_s=args.g2_speed, force=30, require_reached=True)
                 _move_joint(arm, q_scan_init, speed_rad_s=args.movej_speed_rad_s)
                 js_code, js_now = arm.get_joint_states(is_radian=True, num=3)
                 if int(js_code) != 0:
@@ -876,7 +879,9 @@ def run(args: argparse.Namespace) -> None:
                     speed_mm_s=args.empty_speed_mm_s,
                     mvacc_mm_s2=args.empty_mvacc_mm_s2,
                 )
-                rec["g2_pregrasp"] = _move_g2_and_trace(arm, pos_mm=55.0, speed_mm_s=args.g2_speed, force=30)
+                rec["g2_pregrasp"] = _move_g2(
+                    arm, pos_mm=55.0, speed_mm_s=args.g2_speed, force=30, require_reached=True
+                )
                 _move_linear(
                     arm,
                     plan.pos_grasp,
@@ -885,7 +890,7 @@ def run(args: argparse.Namespace) -> None:
                     speed_mm_s=args.descent_speed_mm_s,
                     mvacc_mm_s2=args.mvacc_mm_s2,
                 )
-                g2_close = _move_g2_and_trace(
+                g2_close = _move_g2(
                     arm,
                     pos_mm=box_spec.grasp_gap_m * 1000.0,
                     speed_mm_s=args.g2_speed,
@@ -902,7 +907,7 @@ def run(args: argparse.Namespace) -> None:
                         f"caught={g2_close['object_caught']}; opening, lifting, and returning to SCAN",
                         flush=True,
                     )
-                    _move_g2_and_trace(arm, pos_mm=84.0, speed_mm_s=args.g2_speed, force=30)
+                    _move_g2(arm, pos_mm=84.0, speed_mm_s=args.g2_speed, force=30, require_reached=True)
                     _move_linear(
                         arm,
                         plan.pos_lift,
@@ -944,7 +949,7 @@ def run(args: argparse.Namespace) -> None:
                     peak_cur = [float(abs(v)) for v in arm.currents[:6]]
                     rec["peak_currents_a_after_carry"] = [round(v, 3) for v in peak_cur]
 
-                    sc, g_status_carry = _read_g2_status(arm, check_baud=False)
+                    sc, g_status_carry = arm.get_gripper_status()
                     gc, g_after_carry = arm.get_gripper_g2_position(check_baud=False)
                     if int(sc) != 0 or int(gc) != 0:
                         raise RuntimeError(f"G2 feedback failed after carry: status_code={sc}, pos_code={gc}")
@@ -959,7 +964,9 @@ def run(args: argparse.Namespace) -> None:
                     g_report_mm = g_carry_mm
                     object_caught_report = object_caught_carry
 
-                    rec["g2_open"] = _move_g2_and_trace(arm, pos_mm=84.0, speed_mm_s=args.g2_speed, force=30)
+                    rec["g2_open"] = _move_g2(
+                        arm, pos_mm=84.0, speed_mm_s=args.g2_speed, force=30, require_reached=True
+                    )
                     _move_linear(
                         arm,
                         plan.pos_scan,

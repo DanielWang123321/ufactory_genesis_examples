@@ -89,10 +89,10 @@ IK_MAX_POS_ERR_M = 0.0005
 IK_MAX_ROT_ERR_DEG = 0.15
 INTERP_SAMPLES_PER_SEG = 25
 
-# Safe cube spawn keep-in zone (G2 right_outer_knuckle protrudes ~65 mm toward inflated wall at Y = 0.175 m)
-SPAWN_X_RANGE_M: tuple[float, float] = (0.22, 0.52)
-SPAWN_Y_RANGE_M: tuple[float, float] = (-0.24, 0.095)
-DEFAULT_BOX_XY_MARGIN_M = 0.025
+# Safe cube spawn keep-in zone aligned with D435 SCAN FOV and RL training distribution.
+SPAWN_X_RANGE_M: tuple[float, float] = (0.275, 0.505)
+SPAWN_Y_RANGE_M: tuple[float, float] = (-0.210, 0.095)
+
 
 # Speed & G2 status constants (xArm SDK G2 speed unit is mm/s in [15, 225]; acc = 10 * vel)
 DEFAULT_MOVEL_SPEED_MM_S = 250.0
@@ -116,7 +116,6 @@ class BoxTaskSpec:
     box_floor_top_z_m: float
     release_bottom_clearance_m: float
     grasp_gap_m: float
-    pregrasp_clearance_m: float
 
     @classmethod
     def from_packaging_yaml(cls, path: str | Path = DEFAULT_PACKAGING_YAML) -> BoxTaskSpec:
@@ -136,7 +135,6 @@ class BoxTaskSpec:
             box_floor_top_z_m=float(p["box_floor_top_z_m"]),
             release_bottom_clearance_m=float(p["release_object_bottom_clearance_m"]),
             grasp_gap_m=float(p["grasp_gap_m"]),
-            pregrasp_clearance_m=float(p["pregrasp_clearance_m"]),
         )
 
     def rim_z_m(self, z_desk_m: float) -> float:
@@ -147,12 +145,11 @@ class BoxTaskSpec:
         z_desk_m: float,
         *,
         include_box: bool = True,
-        box_xy_margin_m: float = DEFAULT_BOX_XY_MARGIN_M,
         desk_size_xy_m: tuple[float, float] = (1.4, 1.4),
         desk_thickness_m: float = 0.040,
         desk_center_xy_m: tuple[float, float] = (0.35, 0.0),
     ) -> list[EnvironmentObstacle]:
-        """Build base-frame desk and 5-panel cardboard box obstacles."""
+        """Build base-frame desk and physical 5-panel cardboard box obstacles."""
         obstacles = [
             EnvironmentObstacle(
                 name="desk",
@@ -162,10 +159,7 @@ class BoxTaskSpec:
         ]
         if not include_box:
             return obstacles
-        margin = max(0.0, float(box_xy_margin_m))
-        ox = self.box_outer_size_m[0] + 2.0 * margin
-        oy = self.box_outer_size_m[1] + 2.0 * margin
-        oz = self.box_outer_size_m[2]
+        ox, oy, oz = self.box_outer_size_m
         t = self.box_wall_thickness_m
         cx, cy = self.box_center_xy_m
         inner_z0 = float(z_desk_m) + self.box_floor_top_z_m
@@ -288,12 +282,11 @@ def build_collision_backend(
     z_desk_m: float = DEFAULT_DESK_Z_M,
     box_spec: BoxTaskSpec | None = None,
     include_box: bool = True,
-    box_xy_margin_m: float = DEFAULT_BOX_XY_MARGIN_M,
     gripper_drive_rad: float = GRIPPER_G2_SIM_OPEN_DRIVE,
 ) -> MujocoCollisionBackend:
     """Build MuJoCo collision backend with desk + optional 5-panel box and flange-subtree filter."""
     spec = box_spec or BoxTaskSpec.from_packaging_yaml()
-    obstacles = spec.build_obstacles(z_desk_m, include_box=include_box, box_xy_margin_m=box_xy_margin_m)
+    obstacles = spec.build_obstacles(z_desk_m, include_box=include_box)
     backend = MujocoCollisionBackend(
         urdf_path,
         joint_names=JOINT_NAMES_6,
@@ -362,6 +355,31 @@ def solve_ik_dls(
         max_iters=max_iters,
         eps=eps,
     )
+
+
+def validate_ik_solution(
+    q: FloatArray,
+    pos_err_m: float,
+    rot_err_deg: float,
+    *,
+    label: str,
+    max_pos_err_m: float = IK_MAX_POS_ERR_M,
+    max_rot_err_deg: float = IK_MAX_ROT_ERR_DEG,
+) -> FloatArray:
+    """Fail-closed check that an IK solution and residuals are finite and within tolerances."""
+    q_arr = np.asarray(q, dtype=np.float64).reshape(-1)
+    pe = float(pos_err_m)
+    re = float(rot_err_deg)
+    if (
+        q_arr.shape[0] != len(JOINT_NAMES_6)
+        or not np.all(np.isfinite(q_arr))
+        or not math.isfinite(pe)
+        or not math.isfinite(re)
+        or pe > float(max_pos_err_m)
+        or re > float(max_rot_err_deg)
+    ):
+        raise RuntimeError(f"{label} IK failed: {pe * 1000:.2f} mm / {re:.2f} deg")
+    return q_arr
 
 
 def solve_symmetric_aligned_ik(
@@ -536,14 +554,11 @@ def adaptive_arch_blend_radius_m(
     cube_y_m: float,
     box_spec: BoxTaskSpec,
     *,
-    box_xy_margin_m: float = DEFAULT_BOX_XY_MARGIN_M,
     min_radius_m: float = DEFAULT_BLEND_RADIUS_MIN_M,
     max_radius_m: float = DEFAULT_BLEND_RADIUS_MAX_M,
 ) -> float:
-    """Compute inverted-U corner blend radius scaled to clearance before the inflated box wall."""
-    wall_ny_outer_y = (
-        box_spec.box_center_xy_m[1] - box_spec.box_outer_size_m[1] / 2.0 - max(0.0, float(box_xy_margin_m))
-    )
+    """Compute inverted-U corner blend radius scaled to clearance before the box wall."""
+    wall_ny_outer_y = box_spec.box_center_xy_m[1] - box_spec.box_outer_size_m[1] / 2.0
     dist_to_wall = max(0.0, wall_ny_outer_y - float(cube_y_m))
     return max(min_radius_m, min(max_radius_m, 0.55 * dist_to_wall))
 
