@@ -17,7 +17,6 @@ from typing import Any
 import torch
 import yaml
 from ufactory.config import load_runtime_config
-from ufactory.grippers.g2 import G2_LINKAGE_GEOMETRY, GRIPPER_G2_OPEN_GAP_M
 from ufactory.manipulation.packaging.scene import (
     BLOCK_COLOR,
     CARDBOARD_COLOR,
@@ -43,6 +42,15 @@ from ufactory.simulation.g2_adapter import apply_batch_control, configure_g2_dri
 from ufactory.simulation.g2_controller import G2Controller
 from ufactory.simulation.g2_model import G2Model
 from ufactory.simulation.linkage_gripper import linkage_pad_gap_m
+from ufactory.simulation.robotiq_adapter import (
+    apply_robotiq_batch_control,
+    configure_robotiq_drive,
+    configure_robotiq_mimic_constraints,
+    robotiq_pad_centers,
+    validate_robotiq_contact_substeps,
+)
+from ufactory.simulation.robotiq_controller import RobotiqController
+from ufactory.simulation.robotiq_model import RobotiqModel
 from ufactory.trajectory.scene import gripper_dof_multipliers
 from ufactory.visualization.glb import glb_pbr_surfaces, glb_view_surface
 from ufactory.visualization.viewer import prime_visual_states, start_deferred_viewer
@@ -51,11 +59,12 @@ from examples.rl.sim2real_pick_place.box_geometry import (
     DEFAULT_EXPECTED_SN,
     JOINT_NAMES_6,
     BoxTaskSpec,
-    _urdf_drive_joint_z_from_link6,
     choose_symmetric_yaw_deg,
     compose_calibrated_urdf,
-    g2_pad_heights_below_link6_m,
+    gripper_pad_heights_below_link6_m,
+    urdf_drive_joint_z_from_link6,
 )
+from examples.rl.sim2real_pick_place.gripper_profile import DEFAULT_GRIPPER, get_gripper_spec
 
 NUM_POLICY_OBS = 33
 NUM_CRITIC_OBS = 52
@@ -84,6 +93,9 @@ class Sim2RealBoxPickPlaceEnv:
         recipe_path: str | Path = DEFAULT_RECIPE_PATH,
         env_cfg: Mapping[str, Any] | None = None,
         reward_cfg: Mapping[str, Any] | None = None,
+        gripper: str | None = None,
+        gripper_speed_percent: float | None = None,
+        gripper_force_percent: float | None = None,
         dr_enabled: bool | None = None,
         show_viewer: bool = False,
         high_fidelity: bool = False,
@@ -103,6 +115,10 @@ class Sim2RealBoxPickPlaceEnv:
         self.dr_cfg: dict[str, Any] = dict(self.cfg.get("dr", {}))
         self.dr_enabled = bool(self.dr_cfg.get("enabled", True) if dr_enabled is None else dr_enabled)
 
+        resolved_gripper = gripper if gripper is not None else str(self.cfg.get("gripper", DEFAULT_GRIPPER))
+        self.gripper_spec = get_gripper_spec(resolved_gripper)
+        self.gripper_name = self.gripper_spec.name
+
         self.num_envs = int(num_envs if num_envs is not None else self.cfg["num_envs"])
         self.num_obs = NUM_POLICY_OBS
         self.num_privileged_obs = NUM_CRITIC_OBS
@@ -113,7 +129,10 @@ class Sim2RealBoxPickPlaceEnv:
         self.substeps = int(self.cfg.get("substeps", 2))
         self.n_phys_steps = max(1, int(round(self.ctrl_dt / self.sim_dt)))
         self.max_episode_length = int(round(float(self.cfg.get("episode_length_s", 8.0)) / self.ctrl_dt))
-        validate_g2_contact_substeps(dt=self.sim_dt, substeps=self.substeps)
+        if self.gripper_name == "gripper_g2":
+            validate_g2_contact_substeps(dt=self.sim_dt, substeps=self.substeps)
+        else:
+            validate_robotiq_contact_substeps(dt=self.sim_dt, substeps=self.substeps, variant=self.gripper_name)
 
         self.high_fidelity = bool(high_fidelity or capture)
         self.show_viewer = bool(show_viewer)
@@ -129,9 +148,9 @@ class Sim2RealBoxPickPlaceEnv:
         self.dtype = gs.tc_float
         torch.manual_seed(int(seed))
 
-        self.runtime_config = load_runtime_config("xarm6", gripper="gripper_g2", task="packaging_showcase")
+        self.runtime_config = load_runtime_config("xarm6", gripper=self.gripper_name, task="packaging_showcase")
         self.box_spec = BoxTaskSpec.from_packaging_yaml()
-        self.urdf_path = compose_calibrated_urdf(DEFAULT_EXPECTED_SN)
+        self.urdf_path = compose_calibrated_urdf(DEFAULT_EXPECTED_SN, gripper=self.gripper_name)
         self.z_desk_nominal = float(self.cfg.get("z_desk_m", -0.0061))
         self.cube_size = float(self.box_spec.cube_size_m)
         self.cube_mass_nominal = float(self.box_spec.cube_mass_kg)
@@ -141,9 +160,9 @@ class Sim2RealBoxPickPlaceEnv:
         self.box_floor_h = float(self.box_spec.box_floor_top_z_m)
         self.rim_z_nominal = self.z_desk_nominal + self.box_floor_h + self.box_oz
 
-        drive_z = _urdf_drive_joint_z_from_link6(self.urdf_path)
-        self.pad_center_below_link6_m, self.tip_below_cube_m = g2_pad_heights_below_link6_m(
-            self.cube_size, drive_z_from_link6_m=drive_z
+        drive_z = urdf_drive_joint_z_from_link6(self.urdf_path, gripper=self.gripper_name)
+        self.pad_center_below_link6_m, self.tip_below_cube_m = gripper_pad_heights_below_link6_m(
+            self.cube_size, drive_z_from_link6_m=drive_z, gripper=self.gripper_name
         )
         self.cube_tip_clearance_m = float(self.cfg.get("cube_tip_clearance_m", 0.005))
         self.rim_clearance_m = float(self.cfg.get("rim_clearance_m", 0.040))
@@ -154,15 +173,35 @@ class Sim2RealBoxPickPlaceEnv:
         )
         self.z_release_tip_m = self.z_release_flange_m - self.pad_center_below_link6_m
 
-        self.pre_grasp_gap_m = float(self.cfg.get("pre_grasp_gap_m", 0.084))
+        self.pre_grasp_gap_m = float(self.cfg.get("pre_grasp_gap_m", self.gripper_spec.policy_open_gap_m))
         self.close_floor_gap_m = float(self.cfg.get("close_floor_gap_m", 0.015))
         self.release_gap_m = float(self.cfg.get("release_gap_m", 0.055))
         self.action_scale_xyz = float(self.cfg.get("action_scale_xyz_m", 0.012))
         self.action_scale_gap = float(self.cfg.get("action_scale_gap_m", 0.008))
         self.action_clip = float(self.cfg.get("action_clip", 1.0))
         self.setpoint_leash_m = float(self.cfg.get("setpoint_leash_m", 0.030))
-        self.g2_speed_percent = float(self.cfg.get("g2_speed_percent", 50.0))
-        self.g2_force_percent = float(self.cfg.get("g2_force_percent", 50.0))
+        if gripper_speed_percent is not None:
+            self.gripper_speed_percent = float(gripper_speed_percent)
+        elif "gripper_speed_percent" in self.cfg:
+            self.gripper_speed_percent = float(self.cfg["gripper_speed_percent"])
+        elif self.gripper_name == "gripper_g2":
+            self.gripper_speed_percent = float(
+                self.cfg.get("g2_speed_percent", self.gripper_spec.default_speed_percent)
+            )
+        else:
+            self.gripper_speed_percent = float(self.gripper_spec.default_speed_percent)
+        if gripper_force_percent is not None:
+            self.gripper_force_percent = float(gripper_force_percent)
+        elif "gripper_force_percent" in self.cfg:
+            self.gripper_force_percent = float(self.cfg["gripper_force_percent"])
+        elif self.gripper_name == "gripper_g2":
+            self.gripper_force_percent = float(
+                self.cfg.get("g2_force_percent", self.gripper_spec.default_force_percent)
+            )
+        else:
+            self.gripper_force_percent = float(self.gripper_spec.default_force_percent)
+        self.g2_speed_percent = self.gripper_speed_percent
+        self.g2_force_percent = self.gripper_force_percent
         self.carry_j6_clamp_deg = float(self.cfg.get("carry_j6_clamp_deg", 35.0))
         self.success_hold_steps = int(self.cfg.get("success_hold_steps", 5))
         self.g2_caught_force_thr_n = float(self.cfg.get("g2_caught_force_threshold_n", 0.5))
@@ -176,7 +215,10 @@ class Sim2RealBoxPickPlaceEnv:
         self.spawn_yaw = tuple(float(v) for v in self.cfg.get("spawn_yaw_range_deg", [-45.0, 45.0]))
         self.scan_flange_pos = tuple(float(v) for v in self.cfg.get("scan_flange_pos_m", [0.320, 0.000, 0.380]))
 
-        self.g2_model = G2Model.load()
+        self.gripper_model: Any = (
+            G2Model.load() if self.gripper_name == "gripper_g2" else RobotiqModel.load(self.gripper_name)
+        )
+        self.g2_model = self.gripper_model
         self._build_scene()
         self._init_buffers()
         self.reset()
@@ -269,8 +311,8 @@ class Sim2RealBoxPickPlaceEnv:
             )
 
         apply_collision_geometry_filters(self.robot, self.runtime_config.gripper.excluded_geometry_pairs)
-        self.left_finger_link = self.robot.get_link("left_finger")
-        self.right_finger_link = self.robot.get_link("right_finger")
+        self.left_finger_link = self.robot.get_link(self.gripper_spec.left_finger_link)
+        self.right_finger_link = self.robot.get_link(self.gripper_spec.right_finger_link)
         self.ee_link = self.robot.get_link("link6")
         base_link = robot_base_link(self.robot)
 
@@ -291,19 +333,30 @@ class Sim2RealBoxPickPlaceEnv:
         ]
 
         self.scene.build(n_envs=self.num_envs)
-        configure_g2_mimic_constraints(self.robot)
+        if self.gripper_name == "gripper_g2":
+            configure_g2_mimic_constraints(self.robot)
+        else:
+            configure_robotiq_mimic_constraints(self.robot, self.gripper_name)
 
         self.arm_dof_idx = [self.robot.get_joint(n).dofs_idx_local[0] for n in JOINT_NAMES_6]
         JointServoDrive.configure_entity(self.robot, self.arm_dof_idx, runtime_profile=self.runtime_config)
         self.left_finger_link.set_friction(float(FINGER_FRICTION_MU))
         self.right_finger_link.set_friction(float(FINGER_FRICTION_MU))
-        self.gripper_dof_idx, self.all_gripper_dof_idx = configure_g2_drive(
-            self.robot,
-            damping=float(self.runtime_config.gripper.damping),
-            frictionloss=float(self.runtime_config.gripper.frictionloss),
-        )
+        if self.gripper_name == "gripper_g2":
+            self.gripper_dof_idx, self.all_gripper_dof_idx = configure_g2_drive(
+                self.robot,
+                damping=float(self.runtime_config.gripper.damping),
+                frictionloss=float(self.runtime_config.gripper.frictionloss),
+            )
+        else:
+            self.gripper_dof_idx, self.all_gripper_dof_idx = configure_robotiq_drive(
+                self.robot,
+                self.gripper_name,
+                damping=float(self.runtime_config.gripper.damping),
+                frictionloss=float(self.runtime_config.gripper.frictionloss),
+            )
         self.grip_dof_idx = self.all_gripper_dof_idx
-        self.grip_mults = gripper_dof_multipliers(get_robot_runtime_profile("xarm6", gripper="gripper_g2").gripper)
+        self.grip_mults = gripper_dof_multipliers(get_robot_runtime_profile("xarm6", gripper=self.gripper_name).gripper)
         self.obj.set_friction(1.0)
         self.obj.set_links_mass(
             torch.full((self.num_envs, 1), self.cube_mass_nominal, device=self.device, dtype=self.dtype),
@@ -314,13 +367,23 @@ class Sim2RealBoxPickPlaceEnv:
         self.joint_lower = (lows_t[0] if lows_t.ndim == 2 else lows_t).to(device=self.device, dtype=self.dtype)
         self.joint_upper = (highs_t[0] if highs_t.ndim == 2 else highs_t).to(device=self.device, dtype=self.dtype)
 
-        self.g2_controller = G2Controller(
-            self.g2_model,
-            num_envs=self.num_envs,
-            device=self.device,
-            dtype=self.dtype,
-            initial_position_mm=self.pre_grasp_gap_m * 1000.0,
-        )
+        if self.gripper_name == "gripper_g2":
+            self.gripper_controller: Any = G2Controller(
+                self.gripper_model,
+                num_envs=self.num_envs,
+                device=self.device,
+                dtype=self.dtype,
+                initial_position_mm=self.pre_grasp_gap_m * 1000.0,
+            )
+        else:
+            self.gripper_controller = RobotiqController(
+                self.gripper_model,
+                num_envs=self.num_envs,
+                device=self.device,
+                dtype=self.dtype,
+                initial_position_mm=self.pre_grasp_gap_m * 1000.0,
+            )
+        self.g2_controller = self.gripper_controller
         self.arm_servo = JointServoDrive.from_runtime_profile(
             self.runtime_config,
             enable_delay=False,
@@ -398,7 +461,12 @@ class Sim2RealBoxPickPlaceEnv:
 
     def measured_gap_m(self) -> torch.Tensor:
         drive_q = self.robot.get_dofs_position(self.gripper_dof_idx).reshape(self.num_envs)
-        return linkage_pad_gap_m(drive_q, G2_LINKAGE_GEOMETRY).clamp(0.0, GRIPPER_G2_OPEN_GAP_M)
+        return linkage_pad_gap_m(drive_q, self.gripper_spec.linkage).clamp(0.0, self.gripper_spec.open_gap_m)
+
+    def _pad_centers(self) -> tuple[torch.Tensor, torch.Tensor]:
+        if self.gripper_name == "gripper_g2":
+            return pad_centers(self.gripper_model, self.left_finger_link, self.right_finger_link)
+        return robotiq_pad_centers(self.gripper_model, self.left_finger_link, self.right_finger_link)
 
     def _scheduled_yaw_deg(self, target_xy: torch.Tensor) -> torch.Tensor:
         j1_deg = torch.rad2deg(torch.atan2(target_xy[:, 1], target_xy[:, 0]))
@@ -493,14 +561,14 @@ class Sim2RealBoxPickPlaceEnv:
         j6_init_delta = torch.deg2rad(_wrap180_torch(0.0 - aligned_t).clamp(-45.0, 45.0))
         q_arm_init[:, 5] = (q_arm_init[:, 5] + j6_init_delta).clamp(self.joint_lower[5], self.joint_upper[5])
 
-        open_drive = G2_LINKAGE_GEOMETRY.drive_for_gap_m(self.pre_grasp_gap_m)
+        open_drive = self.gripper_spec.gap_m_to_sim_drive(self.pre_grasp_gap_m)
         q_grip_init = (
             torch.tensor([open_drive * m for m in self.grip_mults], device=dev, dtype=dt).unsqueeze(0).repeat(n, 1)
         )
         self.robot.set_dofs_position(q_arm_init, self.arm_dof_idx, envs_idx=envs_idx, zero_velocity=True)
         self.robot.set_dofs_position(q_grip_init, self.grip_dof_idx, envs_idx=envs_idx, zero_velocity=True)
         self.arm_servo.reset(envs_idx=envs_idx, initial_q=q_arm_init)
-        self.g2_controller.reset(envs_idx=envs_idx, position_mm=self.pre_grasp_gap_m * 1000.0)
+        self.gripper_controller.reset(envs_idx=envs_idx, position_mm=self.pre_grasp_gap_m * 1000.0)
 
         # Apply per-env cube mass and friction ratio.
         self.obj.set_links_mass(mass.unsqueeze(-1), links_idx_local=[0], envs_idx=envs_idx)
@@ -554,9 +622,12 @@ class Sim2RealBoxPickPlaceEnv:
         else:
             q_obs, qd_obs, ee_pos_obs, ee_vel_obs = q_arm, qd_arm, ee_pos, ee_vel
 
-        # Real G2 reports 1 mm quantized gap with slight soft-pad compression under grip.
-        raw_gap_comp = (meas_gap - self.dr_g2_pad_comp_m * self.g2_caught_bit).clamp(0.0, GRIPPER_G2_OPEN_GAP_M)
-        g2_gap_1mm = torch.round(raw_gap_comp * 1000.0) / 1000.0
+        # Quantize gap at hardware resolution and clamp to policy input ceiling (84 mm).
+        raw_gap_comp = (meas_gap - self.dr_g2_pad_comp_m * self.g2_caught_bit).clamp(
+            0.0, self.gripper_spec.policy_open_gap_m
+        )
+        q_step = self.gripper_spec.gap_quantization_mm
+        g2_gap_1mm = torch.round((raw_gap_comp * 1000.0) / q_step) * q_step / 1000.0
 
         tip_pos_obs = ee_pos_obs.clone()
         tip_pos_obs[:, 2] = ee_pos_obs[:, 2] - self.pad_center_below_link6_m
@@ -594,7 +665,7 @@ class Sim2RealBoxPickPlaceEnv:
         # Privileged Critic observation (52 dims).
         true_cube_pos = self.obj.get_pos()
         true_cube_vel = self.obj.get_vel()
-        left_p, right_p = pad_centers(self.g2_model, self.left_finger_link, self.right_finger_link)
+        left_p, right_p = self._pad_centers()
         true_tip_pos = 0.5 * (left_p + right_p)
         true_rel_tip_to_cube = true_cube_pos - true_tip_pos
         true_cube_height = (true_cube_pos[:, 2] - self.z_desk_true - self.cube_size * 0.5).clamp(min=0.0)
@@ -639,7 +710,7 @@ class Sim2RealBoxPickPlaceEnv:
 
     def _potential(self) -> torch.Tensor:
         cube_pos = self.obj.get_pos()
-        left_p, right_p = pad_centers(self.g2_model, self.left_finger_link, self.right_finger_link)
+        left_p, right_p = self._pad_centers()
         pad_mid = 0.5 * (left_p + right_p)
         dist = torch.linalg.vector_norm(pad_mid - cube_pos, dim=-1)
         xy_err = torch.linalg.vector_norm((pad_mid - cube_pos)[:, :2], dim=-1)
@@ -762,17 +833,18 @@ class Sim2RealBoxPickPlaceEnv:
         q_prev = self.q_target.clone()
         self.q_target = torch.where(accepted[:, None], q_next, self.q_target)
 
-        # Update G2 command & FIFO delay buffer.
+        # Update gripper command & FIFO delay buffer.
         self.gap_cmd = (self.gap_cmd + actions[:, 3] * self.action_scale_gap).clamp(
-            self.close_floor_gap_m, GRIPPER_G2_OPEN_GAP_M
+            self.close_floor_gap_m, self.gripper_spec.policy_open_gap_m
         )
         self._g2_cmd_fifo = torch.roll(self._g2_cmd_fifo, shifts=1, dims=1)
         self._g2_cmd_fifo[:, 0] = self.gap_cmd
         env_rows = torch.arange(self.num_envs, device=self.device, dtype=torch.long)
         delayed_gap_m = self._g2_cmd_fifo[env_rows, self.g2_delay_steps]
-        self.g2_controller.command(delayed_gap_m * 1000.0, self.g2_speed_percent, self.g2_force_percent)
+        self.gripper_controller.command(delayed_gap_m * 1000.0, self.gripper_speed_percent, self.gripper_force_percent)
 
         target_qd = (self.q_target - q_prev) / self.ctrl_dt
+        apply_fn = apply_batch_control if self.gripper_name == "gripper_g2" else apply_robotiq_batch_control
         step_batched_arm_firmware_subticks(
             self.scene,
             self.robot,
@@ -783,9 +855,9 @@ class Sim2RealBoxPickPlaceEnv:
             n_phys=self.n_phys_steps,
             sim_dt=self.sim_dt,
             arm_servo=self.arm_servo,
-            actuator_step=lambda dt_s: apply_batch_control(
+            actuator_step=lambda dt_s: apply_fn(
                 self.robot,
-                self.g2_controller,
+                self.gripper_controller,
                 self.gripper_dof_idx,
                 self.measured_gap_m() * 1000.0,
                 dt_s,

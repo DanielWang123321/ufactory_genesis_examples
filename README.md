@@ -1,6 +1,6 @@
 # ufactory_genesis_examples
 
-![Python](https://img.shields.io/badge/python-3.12%20%7C%203.13%20%7C%203.14-blue) ![License](https://img.shields.io/badge/license-MIT-green) ![Version](https://img.shields.io/badge/version-0.1.0-blue) ![CI](https://github.com/DanielWang123321/ufactory_genesis_examples/actions/workflows/ci.yml/badge.svg)
+![Python](https://img.shields.io/badge/python-3.12%20%7C%203.13%20%7C%203.14-blue) ![License](https://img.shields.io/badge/license-MIT-green) ![Version](https://img.shields.io/badge/version-0.1.1-blue) ![CI](https://github.com/DanielWang123321/ufactory_genesis_examples/actions/workflows/ci.yml/badge.svg)
 
 Task-level reinforcement learning, Sim2Real, and manipulation examples built on [`ufactory-genesis`](https://github.com/xArm-Developer/ufactory_genesis).
 
@@ -36,7 +36,7 @@ See the [examples overview](examples/README.md) and [RL index](examples/rl/READM
 
 1. **[Reach — target reaching](examples/rl/reach/README.md)**: bare-arm end-effector reaching (`xarm5`, `xarm6`, `xarm7`, `uf850`, `lite6`) with `< 5 mm` success distance (RSL-RL PPO and SB3 PPO/SAC).
 2. **[Pick & Place — tabletop](examples/rl/pick_place/README.md)**: xArm6 + Gripper G2 tabletop cube grasping and placing (`g2_calibrated_v1`, v5 contract).
-3. **[Sim2Real Pick & Place — box packing](examples/rl/sim2real_pick_place/README.md)**: xArm6 + Gripper G2 + RealSense D435 force-free Asymmetric PPO (`obs["policy"]` 33D / `obs["critic"]` 52D) with Stage A deterministic baseline and staged hardware runner.
+3. **[Sim2Real Pick & Place — box packing](examples/rl/sim2real_pick_place/README.md)**: xArm6 + Gripper G2 / Robotiq 2F-85 (zero-shot reuse) + RealSense D435 force-free Asymmetric PPO (`obs["policy"]` 33D / `obs["critic"]` 52D) with Stage A deterministic baseline and staged hardware runner.
 
 > Real-robot Sim2Real runs must progress strictly through `dry-run` → `air-test --confirm-motion` → `live --confirm-motion` with no automatic error clearing; see [docs/sim2real_guide.md](docs/sim2real_guide.md) and [SECURITY.md](SECURITY.md).
 

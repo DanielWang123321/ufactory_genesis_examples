@@ -22,7 +22,6 @@ import numpy as np
 import torch
 from numpy.typing import NDArray
 from ufactory.config import load_runtime_config
-from ufactory.grippers.g2 import G2_LINKAGE_GEOMETRY, gripper_g2_gap_m_to_sim_drive
 from ufactory.kinematics.orientation import quat_wxyz_to_rotation, wrap_angle_deg
 from ufactory.manipulation.packaging.scene import (
     BLOCK_COLOR,
@@ -45,6 +44,12 @@ from ufactory.simulation import (
 )
 from ufactory.simulation.collision import apply_collision_geometry_filters
 from ufactory.simulation.g2_adapter import G2GenesisController, configure_g2_drive
+from ufactory.simulation.robotiq_adapter import (
+    RobotiqGenesisController,
+    configure_robotiq_drive,
+    configure_robotiq_mimic_constraints,
+    validate_robotiq_contact_substeps,
+)
 from ufactory.trajectory.scene import OBJ_FRICTION, gripper_dof_multipliers
 from ufactory.visualization.glb import glb_pbr_surfaces, glb_view_surface
 from ufactory.visualization.viewer import prime_visual_states, start_deferred_viewer
@@ -61,6 +66,7 @@ from examples.rl.sim2real_pick_place.box_geometry import (
     solve_ik_dls,
     solve_symmetric_aligned_ik,
 )
+from examples.rl.sim2real_pick_place.gripper_profile import DEFAULT_GRIPPER, SUPPORTED_GRIPPERS, get_gripper_spec
 
 FloatArray = NDArray[np.float64]
 
@@ -271,11 +277,15 @@ def _compile_case_trajectory(
     urdf_path: Path,
     grasp_be: Any,
     dt_s: float,
+    *,
+    gripper: str = DEFAULT_GRIPPER,
 ) -> dict[str, Any]:
     cx, cy = case.cube_xy_m
     bx, by = spec.box_center_xy_m
     z_desk = case.z_desk_m
-    heights = compute_pick_place_heights_m(urdf_path, spec, z_desk, cube_top_z_m=z_desk + spec.cube_size_m)
+    heights = compute_pick_place_heights_m(
+        urdf_path, spec, z_desk, cube_top_z_m=z_desk + spec.cube_size_m, gripper=gripper
+    )
     pos_scan = SCAN_FLANGE_POS_M
     pos_pre = (cx, cy, heights["z_pregrasp_m"])
     pos_grasp = (cx, cy, heights["z_grasp_m"])
@@ -409,16 +419,20 @@ def _overlay_lines(img_rgb: NDArray[np.uint8], lines: list[tuple[str, tuple[int,
     return out
 
 
-def run_closed_loop(out_dir: Path, *, show_viewer: bool = False) -> dict[str, Any]:
+def run_closed_loop(out_dir: Path, *, show_viewer: bool = False, gripper: str = DEFAULT_GRIPPER) -> dict[str, Any]:
     import genesis as gs
 
+    grip_spec = get_gripper_spec(gripper)
     out_dir.mkdir(parents=True, exist_ok=True)
-    config = load_runtime_config("xarm6", gripper="gripper_g2", task="packaging_showcase")
+    config = load_runtime_config("xarm6", gripper=grip_spec.name, task="packaging_showcase")
     spec = BoxTaskSpec.from_packaging_yaml()
-    urdf_path = compose_calibrated_urdf(DEFAULT_EXPECTED_SN)
+    urdf_path = compose_calibrated_urdf(DEFAULT_EXPECTED_SN, gripper=grip_spec.name)
     dt_s = 1.0 / float(config.simulation.rate_hz)
     substeps = int(config.simulation.substeps)
-    validate_g2_contact_substeps(dt=dt_s, substeps=substeps)
+    if grip_spec.name == "gripper_g2":
+        validate_g2_contact_substeps(dt=dt_s, substeps=substeps)
+    else:
+        validate_robotiq_contact_substeps(dt=dt_s, substeps=substeps, variant=grip_spec.name)
     constraint_timeconst = max(float(config.simulation.constraint_time_constant_s), 2.0 * dt_s / substeps)
 
     if not getattr(gs, "_initialized", False):
@@ -494,8 +508,8 @@ def run_closed_loop(out_dir: Path, *, show_viewer: bool = False) -> dict[str, An
     )
 
     apply_collision_geometry_filters(robot, config.gripper.excluded_geometry_pairs)
-    left_finger = robot.get_link("left_finger")
-    right_finger = robot.get_link("right_finger")
+    left_finger = robot.get_link(grip_spec.left_finger_link)
+    right_finger = robot.get_link(grip_spec.right_finger_link)
     link6 = robot.get_link("link6")
     left_sensor = add_contact_force_sensor(scene, left_finger, keep_entities=(cube,), gs_module=gs)
     right_sensor = add_contact_force_sensor(scene, right_finger, keep_entities=(cube,), gs_module=gs)
@@ -514,22 +528,36 @@ def run_closed_loop(out_dir: Path, *, show_viewer: bool = False) -> dict[str, An
         )
 
     scene.build(n_envs=1)
-    configure_g2_mimic_constraints(robot)
+    if grip_spec.name == "gripper_g2":
+        configure_g2_mimic_constraints(robot)
+    else:
+        configure_robotiq_mimic_constraints(robot, grip_spec.name)
 
     arm_dof_idx = [robot.get_joint(n).dofs_idx_local[0] for n in JOINT_NAMES_6]
-    open_drive = G2_LINKAGE_GEOMETRY.drive_for_gap_m(0.084)
+    open_drive = grip_spec.gap_m_to_sim_drive(0.084)
 
     JointServoDrive.configure_entity(robot, arm_dof_idx, runtime_profile=config)
     left_finger.set_friction(float(FINGER_FRICTION_MU))
     right_finger.set_friction(float(FINGER_FRICTION_MU))
-    _, grip_dof_idx = configure_g2_drive(
-        robot, damping=config.gripper.damping, frictionloss=config.gripper.frictionloss
-    )
-    grip_mults = gripper_dof_multipliers(get_robot_runtime_profile("xarm6", gripper="gripper_g2").gripper)
+    if grip_spec.name == "gripper_g2":
+        _, grip_dof_idx = configure_g2_drive(
+            robot, damping=config.gripper.damping, frictionloss=config.gripper.frictionloss
+        )
+    else:
+        _, grip_dof_idx = configure_robotiq_drive(
+            robot, grip_spec.name, damping=config.gripper.damping, frictionloss=config.gripper.frictionloss
+        )
+    grip_mults = gripper_dof_multipliers(get_robot_runtime_profile("xarm6", gripper=grip_spec.name).gripper)
     cube.set_friction(float(OBJ_FRICTION))
     cube.set_links_mass(torch.tensor([spec.cube_mass_kg], device=gs.device, dtype=gs.tc_float))
 
-    g2 = G2GenesisController(robot, left_finger, right_finger, initial_position_mm=84.0, axis_link=link6)
+    g2: Any = (
+        G2GenesisController(robot, left_finger, right_finger, initial_position_mm=84.0, axis_link=link6)
+        if grip_spec.name == "gripper_g2"
+        else RobotiqGenesisController(
+            robot, left_finger, right_finger, variant=grip_spec.name, initial_position_mm=84.0, axis_link=link6
+        )
+    )
     arm_servo = JointServoDrive.from_runtime_profile(config, enable_delay=False, enable_integral=True)
 
     grasp_be = build_collision_backend(
@@ -537,7 +565,8 @@ def run_closed_loop(out_dir: Path, *, show_viewer: bool = False) -> dict[str, An
         z_desk_m=z_desk,
         box_spec=spec,
         include_box=True,
-        gripper_drive_rad=gripper_g2_gap_m_to_sim_drive(spec.cube_size_m),
+        gripper_drive_rad=grip_spec.gap_m_to_sim_drive(spec.cube_size_m),
+        gripper=grip_spec.name,
     )
 
     def _reset_world(q_scan: FloatArray, cube_xy: tuple[float, float], cube_yaw_deg: float) -> None:
@@ -585,7 +614,7 @@ def run_closed_loop(out_dir: Path, *, show_viewer: bool = False) -> dict[str, An
 
     def _execute_case(case: PhysicsCase) -> dict[str, Any]:
         nonlocal overview_img
-        compiled = _compile_case_trajectory(case, spec, urdf_path, grasp_be, dt_s)
+        compiled = _compile_case_trajectory(case, spec, urdf_path, grasp_be, dt_s, gripper=grip_spec.name)
         _reset_world(compiled["q_scan"], case.cube_xy_m, case.cube_yaw_deg)
 
         record_video = case.key == "trial3_plan_b_tiered"
@@ -827,9 +856,10 @@ def run_closed_loop(out_dir: Path, *, show_viewer: bool = False) -> dict[str, An
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out-dir", type=Path, default=OUTPUT_DIR)
+    parser.add_argument("--gripper", choices=SUPPORTED_GRIPPERS, default=DEFAULT_GRIPPER)
     parser.add_argument("--viewer", action="store_true")
     args = parser.parse_args()
-    run_closed_loop(args.out_dir, show_viewer=bool(args.viewer))
+    run_closed_loop(args.out_dir, show_viewer=bool(args.viewer), gripper=str(args.gripper))
 
 
 if __name__ == "__main__":

@@ -44,6 +44,7 @@ CKPT_1200 = REPO_ROOT / "outputs/rl/model_1200.pt"
 
 def test_runner_and_audit_no_examples_or_fault_clear_calls() -> None:
     targets = [
+        ROOT / "gripper_profile.py",
         ROOT / "rl_runner.py",
         ROOT / "deterministic_pick_place.py",
         ROOT / "box_geometry.py",
@@ -52,7 +53,7 @@ def test_runner_and_audit_no_examples_or_fault_clear_calls() -> None:
         ROOT / "rl/audit_policy.py",
     ]
     violations: list[str] = []
-    forbidden_attrs = {"clean_" + "error", "clean_" + "warn"}
+    forbidden_attrs = {"clean_" + "error", "clean_" + "warn", "robotiq_" + "reset"}
     for path in targets:
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for node in ast.walk(tree):
@@ -64,7 +65,7 @@ def test_runner_and_audit_no_examples_or_fault_clear_calls() -> None:
                         alias.name == "dev"
                         or alias.name.startswith("dev.")
                         or alias.name == "genesis"
-                        and path.name == "rl_runner.py"
+                        and path.name in {"rl_runner.py", "gripper_profile.py"}
                     ):
                         violations.append(f"{path.name}:{node.lineno}: import {alias.name}")
                     elif alias.name.startswith("examples") and not alias.name.startswith(
@@ -75,7 +76,12 @@ def test_runner_and_audit_no_examples_or_fault_clear_calls() -> None:
                 mod = node.module or ""
                 if mod in {"scipy", "trimesh"} or mod.startswith(("scipy.", "trimesh.")):
                     violations.append(f"{path.name}:{node.lineno}: forbidden dependency from-import {mod}")
-                if mod == "dev" or mod.startswith("dev.") or mod.startswith("genesis") and path.name == "rl_runner.py":
+                if (
+                    mod == "dev"
+                    or mod.startswith("dev.")
+                    or mod.startswith("genesis")
+                    and path.name in {"rl_runner.py", "gripper_profile.py"}
+                ):
                     violations.append(f"{path.name}:{node.lineno}: from {mod}")
                 elif mod.startswith("examples") and not mod.startswith("examples.rl.sim2real_pick_place"):
                     violations.append(f"{path.name}:{node.lineno}: from {mod}")
@@ -3041,3 +3047,285 @@ def test_review_15_audit_policy_uses_shared_18mm_peak_gap_matching_guard() -> No
     )
     assert audit["collision_episodes"] == 1
     assert audit["near_desk_min_dist_mm"] is not None and audit["near_desk_min_dist_mm"] < 0.0
+
+
+def test_robotiq_2f_85_hardware_io_retries_activation_and_blocking_move(monkeypatch) -> None:
+    import examples.rl.sim2real_pick_place.gripper_profile as gp
+
+    monkeypatch.setattr(gp.time, "sleep", lambda _s: None)
+    io = gp.Robotiq2F85HardwareIO()
+
+    # 1. Idle transient gFLT=0x09 clears on second read; gSTA=0 stays allowed in readonly mode.
+    reads = [
+        {"gOBJ": 0, "gSTA": 0, "gGTO": 0, "gACT": 1, "gFLT": 9, "gPR": 0, "gPO": 3, "gCU": 0},
+        {"gOBJ": 0, "gSTA": 0, "gGTO": 0, "gACT": 1, "gFLT": 0, "gPR": 0, "gPO": 3, "gCU": 0},
+    ]
+
+    class _StubArm:
+        def __init__(self, seq: list[dict[str, int]]) -> None:
+            self._seq = list(seq)
+            self._idx = 0
+            self.robotiq_status: dict[str, int] = {}
+            self.activated_calls = 0
+            self.sent_cmds: list[tuple[int, int, int]] = []
+
+        def robotiq_get_status(self, number_of_registers: int = 3, check_baud: bool = True):
+            assert number_of_registers == 3 and check_baud is False
+            self.robotiq_status = dict(self._seq[min(self._idx, len(self._seq) - 1)])
+            self._idx += 1
+            return 0, []
+
+        def robotiq_set_activate(self, wait: bool = True, check_baud: bool = True):
+            assert wait is True and check_baud is False
+            self.activated_calls += 1
+            self._seq = [{"gOBJ": 3, "gSTA": 3, "gGTO": 0, "gACT": 1, "gFLT": 0, "gPR": 0, "gPO": 3, "gCU": 0}]
+            self._idx = 0
+            return 0, []
+
+        def robotiq_set_position(
+            self,
+            pos: int,
+            speed: int = 255,
+            force: int = 255,
+            wait: bool = True,
+            wait_motion: bool = True,
+            auto_enable: bool = True,
+        ):
+            assert wait is False and wait_motion is False and auto_enable is False
+            self.sent_cmds.append((int(pos), int(speed), int(force)))
+            return 0, []
+
+    arm_idle = _StubArm(reads)
+    st = io.read_status_readonly(arm_idle)
+    assert st.activated is False
+    assert st.fault == 0
+    assert st.raw_register == 3
+    assert st.gap_mm == pytest.approx(84.0, abs=0.05)
+
+    # 2. Persistent non-0x09 fault raises immediately.
+    arm_fault = _StubArm([{"gOBJ": 0, "gSTA": 3, "gFLT": 0x0E, "gPR": 0, "gPO": 3}])
+    with pytest.raises(RuntimeError, match="gFLT=14"):
+        io.read_status_readonly(arm_fault)
+
+    # 3. Activation requires preflight callback; failing preflight aborts before calling robotiq_set_activate.
+    arm_unact = _StubArm([{"gOBJ": 0, "gSTA": 0, "gFLT": 0, "gPR": 0, "gPO": 3}])
+    with pytest.raises(RuntimeError, match="preflight blocked"):
+        io.prepare_for_motion(
+            arm_unact, preflight_full_stroke_cb=lambda: (_ for _ in ()).throw(RuntimeError("preflight blocked"))
+        )
+    assert arm_unact.activated_calls == 0
+
+    preflight_ran: list[bool] = []
+    io.prepare_for_motion(arm_unact, preflight_full_stroke_cb=lambda: preflight_ran.append(True))
+    assert preflight_ran == [True]
+    assert arm_unact.activated_calls == 1
+
+    # 4. Blocking move ignores stale gPR/gOBJ until gPR echoes target_reg and gPO stabilizes,
+    #    and clears transient gFLT=0x09 after >1 s idle.
+    t_now = {"v": 0.0}
+
+    def _tick_clock() -> float:
+        t_now["v"] += 0.1
+        return t_now["v"]
+
+    monkeypatch.setattr(gp.time, "perf_counter", _tick_clock)
+    target_reg = io.gap_mm_to_register(22.0)  # 189
+    arm_move = _StubArm(
+        [
+            {"gOBJ": 3, "gSTA": 3, "gFLT": 0x09, "gPR": 0, "gPO": 3},  # transient >1 s idle warning
+            {"gOBJ": 3, "gSTA": 3, "gFLT": 0, "gPR": 0, "gPO": 3},  # stale echo from previous open!
+            {"gOBJ": 0, "gSTA": 3, "gFLT": 0, "gPR": target_reg, "gPO": 120},
+            {"gOBJ": 2, "gSTA": 3, "gFLT": 0, "gPR": target_reg, "gPO": 165},
+            {"gOBJ": 2, "gSTA": 3, "gFLT": 0, "gPR": target_reg, "gPO": 165},
+            {"gOBJ": 2, "gSTA": 3, "gFLT": 0, "gPR": target_reg, "gPO": 165},
+        ]
+    )
+    res = io.move_gap_blocking(arm_move, pos_mm=22.0, speed_percent=50.0, force_percent=15.0)
+    assert res["object_caught"] is True
+    assert res["final_gpo"] == 165
+    assert res["final_mm"] == pytest.approx(30.0, abs=0.1)
+
+    # 5. read_poll_step clears transient gFLT=0x09 on re-read, but halts on persistent gFLT=0x09 or major fault.
+    arm_poll_transient = _StubArm(
+        [
+            {"gOBJ": 3, "gSTA": 3, "gFLT": 0x09, "gPR": 3, "gPO": 3},
+            {"gOBJ": 3, "gSTA": 3, "gFLT": 0, "gPR": 3, "gPO": 3},
+        ]
+    )
+    code_ok, st_ok = io.read_poll_step(arm_poll_transient)
+    assert code_ok == 0 and st_ok is not None and st_ok.fault == 0 and st_ok.raw_register == 3
+
+    arm_poll_stuck = _StubArm([{"gOBJ": 3, "gSTA": 3, "gFLT": 0x09, "gPR": 3, "gPO": 3}])
+    code_stuck, st_stuck = io.read_poll_step(arm_poll_stuck)
+    assert code_stuck == -109 and st_stuck is None
+
+
+def test_rl_runner_robotiq_2f_85_guard_and_fault_halt(tmp_path: Path, monkeypatch) -> None:
+    import json
+    import types
+
+    import examples.rl.sim2real_pick_place.gripper_profile as gp
+    import examples.rl.sim2real_pick_place.rl_runner as runner_mod
+    from examples.rl.sim2real_pick_place.perception import CubeDetection
+
+    ckpt_path = _make_verified_dummy_checkpoint(tmp_path / "ckpt")
+    out_dir = tmp_path / "out_rq"
+    q_home = [0.0, -0.35, -0.95, 0.0, 1.30, 0.0]
+    calls: list[tuple[str, object]] = []
+    fault_triggered = False
+
+    class _FakeRobotiqArm:
+        def __init__(self, *_a, **_kw) -> None:
+            self.axis = 6
+            self.device_type = 6
+            self.version = "2.8.2"
+            self.state = 2
+            self.mode = 0
+            self.error_code = 0
+            self.warn_code = 0
+            self.tcp_offset = [0.0, 0.0, 174.0, 0.0, 0.0, 0.0]
+            self.tcp_load = [1.162, [5.6, -0.1, 53.1]]
+            self.collision_sensitivity = 3
+            self.currents = [0.1] * 6
+            self._q = list(q_home)
+            self._in_servo = False
+            self.robotiq_status = {"gOBJ": 3, "gSTA": 0, "gGTO": 0, "gACT": 1, "gFLT": 0, "gPR": 0, "gPO": 3, "gCU": 0}
+            self.post_fault_actions: list[str] = []
+
+        def set_baud_checkset_enable(self, _v: bool) -> int:
+            return 0
+
+        def get_robot_sn(self):
+            return 0, "TEST_SN_RQ1"
+
+        def get_joint_states(self, is_radian: bool = True, num: int = 3):
+            return 0, [self._q + [0.0], [0.0] * 7, [0.0] * 7]
+
+        def robotiq_get_status(self, number_of_registers: int = 3, check_baud: bool = True):
+            nonlocal fault_triggered
+            assert number_of_registers == 3 and check_baud is False
+            if self._in_servo:
+                fault_triggered = True
+                return 23, []
+            return 0, []
+
+        def robotiq_set_activate(self, wait: bool = True, check_baud: bool = True):
+            calls.append(("robotiq_set_activate", (wait, check_baud)))
+            self.robotiq_status["gSTA"] = 3
+            return 0, []
+
+        def robotiq_set_position(self, pos: int, **_kw):
+            if fault_triggered:
+                self.post_fault_actions.append(f"robotiq_set_position({pos})")
+            self.robotiq_status["gPR"] = int(pos)
+            self.robotiq_status["gPO"] = int(pos)
+            self.robotiq_status["gOBJ"] = 3
+            return 0, []
+
+        def set_mode(self, mode: int) -> int:
+            self.mode = mode
+            if mode == 1:
+                self._in_servo = True
+            return 0
+
+        def set_state(self, state: int) -> int:
+            calls.append(("set_state", state))
+            self.state = 2 if state == 0 else state
+            return 0
+
+        def get_state(self):
+            return 0, self.state
+
+        def set_servo_angle(self, angle, **_kw) -> int:
+            if fault_triggered:
+                self.post_fault_actions.append("set_servo_angle")
+            self._q = [float(v) for v in angle[:6]]
+            return 0
+
+        def set_servo_angle_j(self, angles, **_kw) -> int:
+            self._q = [float(v) for v in angles[:6]]
+            return 0
+
+        def disconnect(self) -> None:
+            calls.append(("disconnect", None))
+
+    arm_holder: list[_FakeRobotiqArm] = []
+
+    def _factory(*a, **kw):
+        inst = _FakeRobotiqArm(*a, **kw)
+        arm_holder.append(inst)
+        return inst
+
+    fake_xarm_pkg = types.ModuleType("xarm")
+    fake_wrapper = types.ModuleType("xarm.wrapper")
+    fake_wrapper.XArmAPI = _factory  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "xarm", fake_xarm_pkg)
+    monkeypatch.setitem(sys.modules, "xarm.wrapper", fake_wrapper)
+
+    class _FakeCam:
+        def __init__(self, *a, **kw):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(runner_mod, "RealSenseCamera", _FakeCam)
+    monkeypatch.setattr(
+        runner_mod, "prepare_arm_for_motion", lambda arm, mode=0: (arm.set_mode(mode), arm.set_state(0))
+    )
+    monkeypatch.setattr(runner_mod.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(gp.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(gp.Robotiq2F85HardwareIO, "MIN_MOVE_S", 0.0)
+    monkeypatch.setattr(
+        runner_mod.TabletopCubePerceptor,
+        "capture_and_detect",
+        lambda self, cam, t, warmup=4, samples=3: (
+            CubeDetection(
+                valid=True,
+                reason="ok",
+                cube_center_base_m=(0.35, -0.05, 0.00875),
+                cube_top_z_m=0.02375,
+                cube_height_m=0.030,
+                cube_yaw_deg=0.0,
+                z_desk_m=-0.00625,
+                desk_tilt_deg=0.0,
+                desk_point_count=1000,
+            ),
+            np.zeros((2, 2, 3), dtype=np.uint8),
+            np.zeros((2, 2), dtype=np.float32),
+            None,
+        ),
+    )
+
+    with pytest.raises(RuntimeError, match="hardware fault"):
+        runner_mod.main(
+            [
+                "--checkpoint",
+                str(ckpt_path),
+                "--gripper",
+                "robotiq_2f_85",
+                "--mode",
+                "air-test",
+                "--confirm-motion",
+                "--ip",
+                "192.0.2.10",
+                "--expected-sn",
+                "TEST_SN_RQ1",
+                "--out-dir",
+                str(out_dir),
+                "--max-steps",
+                "3",
+            ]
+        )
+
+    assert ("robotiq_set_activate", (True, False)) in calls
+    assert ("set_state", 4) in calls
+    assert arm_holder[0].post_fault_actions == []
+    summaries = list(out_dir.glob("*/summary.json"))
+    assert len(summaries) == 1
+    summary = json.loads(summaries[0].read_text(encoding="utf-8"))
+    assert summary["model"]["gripper"] == "robotiq_2f_85"
+    assert summary["trials"][0]["status"] == "hardware_fault"

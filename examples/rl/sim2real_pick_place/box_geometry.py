@@ -1,4 +1,4 @@
-"""Box geometry, G2 fingertip height, symmetric yaw alignment, IK, and MuJoCo preflight."""
+"""Box geometry, gripper fingertip height, symmetric yaw alignment, IK, and MuJoCo preflight."""
 
 from __future__ import annotations
 
@@ -21,8 +21,6 @@ from ufactory.cameras import (
 from ufactory.config import discover_asset_store
 from ufactory.grippers.g2 import (
     G2_LINKAGE_GEOMETRY,
-    GRIPPER_G2_SIM_OPEN_DRIVE,
-    gripper_g2_gap_m_to_sim_drive,
 )
 from ufactory.grippers.g2 import (
     G2_STATUS_CAUGHT as G2_STATUS_CAUGHT,
@@ -50,6 +48,11 @@ from ufactory.safety.cartesian import (
 )
 from ufactory.safety.cartesian import (
     clamp_blend_radius_m as clamp_blend_radius_m,
+)
+
+from examples.rl.sim2real_pick_place.gripper_profile import (
+    DEFAULT_GRIPPER,
+    get_gripper_spec,
 )
 
 FloatArray = NDArray[np.float64]
@@ -195,9 +198,29 @@ class BoxTaskSpec:
         return obstacles
 
 
-def _urdf_drive_joint_z_from_link6(urdf_path: Path) -> float:
-    base_z = float(compute_link_to_frame_transform(urdf_path, "link6", "xarm_gripper_base_link")[2, 3])
-    return base_z + G2_LINKAGE_GEOMETRY.base_joint_z_m
+def urdf_drive_joint_z_from_link6(urdf_path: Path, *, gripper: str = DEFAULT_GRIPPER) -> float:
+    spec = get_gripper_spec(gripper)
+    base_z = float(compute_link_to_frame_transform(urdf_path, "link6", spec.base_link)[2, 3])
+    return base_z + spec.base_joint_z_m
+
+
+def _urdf_drive_joint_z_from_link6(urdf_path: Path, *, gripper: str = DEFAULT_GRIPPER) -> float:
+    return urdf_drive_joint_z_from_link6(urdf_path, gripper=gripper)
+
+
+def gripper_pad_heights_below_link6_m(
+    gap_m: float,
+    *,
+    drive_z_from_link6_m: float | None = None,
+    gripper: str = DEFAULT_GRIPPER,
+) -> tuple[float, float]:
+    """Return ``(pad_center_below_link6_m, pad_tip_below_link6_m)`` for a parallel gripper gap."""
+    spec = get_gripper_spec(gripper)
+    if drive_z_from_link6_m is None:
+        # Nominal flange-to-drive Z with camera_stand (3 mm) + Robotiq adapter (11 mm if applicable).
+        adapter_lift = 0.011 if spec.name == "robotiq_2f_85" else 0.0
+        drive_z_from_link6_m = spec.base_joint_z_m + CAMERA_STAND_THICKNESS_M + adapter_lift
+    return spec.pad_heights_below_link6_m(gap_m, drive_z_from_link6_m=drive_z_from_link6_m)
 
 
 def g2_pad_heights_below_link6_m(
@@ -206,11 +229,11 @@ def g2_pad_heights_below_link6_m(
     drive_z_from_link6_m: float = G2_LINKAGE_GEOMETRY.base_joint_z_m + CAMERA_STAND_THICKNESS_M,
 ) -> tuple[float, float]:
     """Return ``(pad_center_below_link6_m, pad_tip_below_link6_m)`` for a parallel G2 gap."""
-    q = G2_LINKAGE_GEOMETRY.drive_for_gap_m(gap_m)
-    fj_z = G2_LINKAGE_GEOMETRY.finger_joint_z_m * math.cos(q) + G2_LINKAGE_GEOMETRY.finger_joint_y_m * math.sin(q)
-    pad_ctr = drive_z_from_link6_m + fj_z + G2_LINKAGE_GEOMETRY.pad_center_z_m
-    pad_tip = drive_z_from_link6_m + fj_z + G2_LINKAGE_GEOMETRY.pad_tip_z_m
-    return pad_ctr, pad_tip
+    return gripper_pad_heights_below_link6_m(
+        gap_m,
+        drive_z_from_link6_m=drive_z_from_link6_m,
+        gripper="gripper_g2",
+    )
 
 
 def wrap_deg_mod90(angle_deg: float) -> float:
@@ -235,8 +258,10 @@ def compose_calibrated_urdf(
     expected_sn: str | None = DEFAULT_EXPECTED_SN,
     *,
     kinematics_yaml: Path | None = DEFAULT_KINEMATICS_YAML,
+    gripper: str = DEFAULT_GRIPPER,
 ) -> Path:
-    base_urdf = compose_robot_urdf("xarm6", "gripper_g2", accessory="d435", mounting_plate=True)
+    spec = get_gripper_spec(gripper)
+    base_urdf = compose_robot_urdf("xarm6", spec.name, accessory="d435", mounting_plate=True)
     if kinematics_yaml is not None:
         kin_path = Path(kinematics_yaml)
         if not kin_path.is_file():
@@ -258,17 +283,20 @@ def build_collision_backend(
     z_desk_m: float = DEFAULT_DESK_Z_M,
     box_spec: BoxTaskSpec | None = None,
     include_box: bool = True,
-    gripper_drive_rad: float = GRIPPER_G2_SIM_OPEN_DRIVE,
+    gripper_drive_rad: float | None = None,
+    gripper: str = DEFAULT_GRIPPER,
 ) -> MujocoCollisionBackend:
     """Build MuJoCo collision backend with desk + optional 5-panel box and flange-subtree filter."""
+    grip_spec = get_gripper_spec(gripper)
     spec = box_spec or BoxTaskSpec.from_packaging_yaml()
     obstacles = spec.build_obstacles(z_desk_m, include_box=include_box)
+    drive_val = grip_spec.sim_open_drive if gripper_drive_rad is None else float(gripper_drive_rad)
     backend = MujocoCollisionBackend(
         urdf_path,
         joint_names=JOINT_NAMES_6,
         ee_link="link6",
         obstacles=obstacles,
-        passive_joint_positions={"drive_joint": float(gripper_drive_rad)},
+        passive_joint_positions={grip_spec.drive_joint: drive_val},
         tool_root_link="link6",
     )
     fixed_desk_links = {"link_base", "xarm_mounting_plate"}
@@ -400,6 +428,15 @@ def solve_symmetric_aligned_ik(
 SegmentPreflight = CartesianPreflightResult
 
 
+def sample_gripper_clearance_gaps_m(
+    *gaps_m: float | None,
+    gripper: str = DEFAULT_GRIPPER,
+    dedup_tol_m: float = 1e-4,
+) -> list[float]:
+    """Return deduplicated gripper gaps covering an interval, injecting the linkage max-reach peak."""
+    return get_gripper_spec(gripper).sample_clearance_gaps_m(*gaps_m, dedup_tol_m=dedup_tol_m)
+
+
 def sample_g2_clearance_gaps_m(
     *gaps_m: float | None,
     max_reach_gap_m: float = G2_MAX_REACH_GAP_M,
@@ -427,6 +464,69 @@ def sample_g2_clearance_gaps_m(
     return unique
 
 
+def check_gripper_gap_sweep_clearance(
+    backend: MujocoCollisionBackend,
+    q_rad: FloatArray,
+    gap_start_m: float,
+    gap_end_m: float,
+    *,
+    label: str,
+    samples: int = 11,
+    min_clearance_m: float = MIN_COLLISION_CLEARANCE_M,
+    gripper: str = DEFAULT_GRIPPER,
+) -> CartesianPreflightResult:
+    """Fail-closed in-place jaw sweep clearance check from ``gap_start_m`` to ``gap_end_m``."""
+    spec = get_gripper_spec(gripper)
+    q = np.asarray(q_rad, dtype=np.float64).reshape(-1)
+    g0 = float(gap_start_m)
+    g1 = float(gap_end_m)
+    if q.shape != (len(JOINT_NAMES_6),) or not np.all(np.isfinite(q)):
+        raise RuntimeError(f"Gripper sweep {label!r} contains non-finite joint configuration")
+    if not (math.isfinite(g0) and math.isfinite(g1)):
+        raise RuntimeError(f"Gripper sweep {label!r} contains non-finite gap bounds")
+    g0 = spec.clamp_gap_m(g0)
+    g1 = spec.clamp_gap_m(g1)
+    n_samples = max(2, int(samples))
+    grid = list(np.linspace(g0, g1, n_samples, dtype=np.float64))
+    lo_g, hi_g = min(g0, g1), max(g0, g1)
+    if lo_g < spec.max_reach_gap_m < hi_g:
+        grid.append(spec.max_reach_gap_m)
+    unique_gaps: list[float] = []
+    for g_val in grid:
+        if all(abs(float(g_val) - prev) > 1e-4 for prev in unique_gaps):
+            unique_gaps.append(float(g_val))
+
+    pos, _ = backend.body_pose_in_base("link6", q)
+    if not np.all(np.isfinite(pos)):
+        raise RuntimeError(f"Gripper sweep {label!r} returned non-finite FK position")
+    min_dist = math.inf
+    closest_pair = ""
+    closest_env = False
+    for g_m in unique_gaps:
+        drive = spec.gap_m_to_sim_drive(g_m)
+        res = backend.check(q, stage=label, gripper_drive=drive)
+        if not math.isfinite(res.min_distance_m):
+            raise RuntimeError(f"Gripper sweep {label!r} at gap {g_m * 1000:.1f} mm returned non-finite distance")
+        if res.min_distance_m < min_dist:
+            min_dist = float(res.min_distance_m)
+            closest_pair = f"{res.link_a}<->{res.link_b}"
+            closest_env = bool(res.environment)
+        if res.colliding or res.min_distance_m < min_clearance_m:
+            raise RuntimeError(
+                f"Gripper sweep {label!r} failed collision preflight at gap {g_m * 1000:.1f} mm: "
+                f"{res.min_distance_m * 1000:.1f} mm < {min_clearance_m * 1000:.1f} mm "
+                f"({res.link_a}<->{res.link_b}, env={res.environment})"
+            )
+    return CartesianPreflightResult(
+        label=label,
+        max_dq_deg=0.0,
+        min_ee_z_mm=float(pos[2]) * 1000.0,
+        min_dist_mm=min_dist * 1000.0,
+        closest_pair=closest_pair,
+        environment=closest_env,
+    )
+
+
 def check_g2_gap_sweep_clearance(
     backend: MujocoCollisionBackend,
     q_rad: FloatArray,
@@ -438,53 +538,15 @@ def check_g2_gap_sweep_clearance(
     min_clearance_m: float = MIN_COLLISION_CLEARANCE_M,
 ) -> CartesianPreflightResult:
     """Fail-closed in-place G2 jaw sweep clearance check from ``gap_start_m`` to ``gap_end_m``."""
-    q = np.asarray(q_rad, dtype=np.float64).reshape(-1)
-    g0 = float(gap_start_m)
-    g1 = float(gap_end_m)
-    if q.shape != (len(JOINT_NAMES_6),) or not np.all(np.isfinite(q)):
-        raise RuntimeError(f"G2 sweep {label!r} contains non-finite joint configuration")
-    if not (math.isfinite(g0) and math.isfinite(g1)):
-        raise RuntimeError(f"G2 sweep {label!r} contains non-finite gap bounds")
-    g0 = max(0.0, min(G2_OPEN_GAP_M, g0))
-    g1 = max(0.0, min(G2_OPEN_GAP_M, g1))
-    n_samples = max(2, int(samples))
-    grid = list(np.linspace(g0, g1, n_samples, dtype=np.float64))
-    lo_g, hi_g = min(g0, g1), max(g0, g1)
-    if lo_g < G2_MAX_REACH_GAP_M < hi_g:
-        grid.append(G2_MAX_REACH_GAP_M)
-    unique_gaps: list[float] = []
-    for g_val in grid:
-        if all(abs(float(g_val) - prev) > 1e-4 for prev in unique_gaps):
-            unique_gaps.append(float(g_val))
-
-    pos, _ = backend.body_pose_in_base("link6", q)
-    if not np.all(np.isfinite(pos)):
-        raise RuntimeError(f"G2 sweep {label!r} returned non-finite FK position")
-    min_dist = math.inf
-    closest_pair = ""
-    closest_env = False
-    for g_m in unique_gaps:
-        drive = gripper_g2_gap_m_to_sim_drive(g_m)
-        res = backend.check(q, stage=label, gripper_drive=drive)
-        if not math.isfinite(res.min_distance_m):
-            raise RuntimeError(f"G2 sweep {label!r} at gap {g_m * 1000:.1f} mm returned non-finite distance")
-        if res.min_distance_m < min_dist:
-            min_dist = float(res.min_distance_m)
-            closest_pair = f"{res.link_a}<->{res.link_b}"
-            closest_env = bool(res.environment)
-        if res.colliding or res.min_distance_m < min_clearance_m:
-            raise RuntimeError(
-                f"G2 sweep {label!r} failed collision preflight at gap {g_m * 1000:.1f} mm: "
-                f"{res.min_distance_m * 1000:.1f} mm < {min_clearance_m * 1000:.1f} mm "
-                f"({res.link_a}<->{res.link_b}, env={res.environment})"
-            )
-    return CartesianPreflightResult(
+    return check_gripper_gap_sweep_clearance(
+        backend,
+        q_rad,
+        gap_start_m,
+        gap_end_m,
         label=label,
-        max_dq_deg=0.0,
-        min_ee_z_mm=float(pos[2]) * 1000.0,
-        min_dist_mm=min_dist * 1000.0,
-        closest_pair=closest_pair,
-        environment=closest_env,
+        samples=samples,
+        min_clearance_m=min_clearance_m,
+        gripper="gripper_g2",
     )
 
 
@@ -675,11 +737,14 @@ def compute_pick_place_heights_m(
     grasp_tip_clearance_m: float = 0.005,
     pregrasp_above_cube_m: float = DEFAULT_PREGRASP_ABOVE_CUBE_M,
     air_test_offset_m: float = 0.0,
+    gripper: str = DEFAULT_GRIPPER,
 ) -> dict[str, float]:
     """Compute exact link6 flange Z heights using the loaded URDF with camera_stand."""
-    drive_z = _urdf_drive_joint_z_from_link6(urdf_path)
-    _, tip_below_open = g2_pad_heights_below_link6_m(0.050, drive_z_from_link6_m=drive_z)
-    _, tip_below_cube = g2_pad_heights_below_link6_m(box_spec.cube_size_m, drive_z_from_link6_m=drive_z)
+    drive_z = urdf_drive_joint_z_from_link6(urdf_path, gripper=gripper)
+    _, tip_below_open = gripper_pad_heights_below_link6_m(0.050, drive_z_from_link6_m=drive_z, gripper=gripper)
+    _, tip_below_cube = gripper_pad_heights_below_link6_m(
+        box_spec.cube_size_m, drive_z_from_link6_m=drive_z, gripper=gripper
+    )
     z_grasp = float(z_desk_m) + grasp_tip_clearance_m + tip_below_cube
     z_pregrasp = float(cube_top_z_m) + pregrasp_above_cube_m + tip_below_open
     # Cube bottom sits grasp_tip_clearance_m below pad tip while held.

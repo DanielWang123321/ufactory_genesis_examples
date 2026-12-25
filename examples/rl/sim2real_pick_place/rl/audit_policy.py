@@ -24,7 +24,6 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from ufactory.grippers.g2 import gripper_g2_gap_m_to_sim_drive
 from ufactory.training.rsl_rl import RslRlVecEnvWrapper, rsl_rl_inference_policy
 
 from examples.rl.sim2real_pick_place.box_geometry import (
@@ -32,8 +31,9 @@ from examples.rl.sim2real_pick_place.box_geometry import (
     BoxTaskSpec,
     build_collision_backend,
     compose_calibrated_urdf,
-    sample_g2_clearance_gaps_m,
+    sample_gripper_clearance_gaps_m,
 )
+from examples.rl.sim2real_pick_place.gripper_profile import DEFAULT_GRIPPER, SUPPORTED_GRIPPERS, get_gripper_spec
 from examples.rl.sim2real_pick_place.rl.checkpoint import validate_and_load_sim2real_checkpoint
 from examples.rl.sim2real_pick_place.rl.env import DEFAULT_RECIPE_PATH, Sim2RealBoxPickPlaceEnv
 
@@ -42,6 +42,9 @@ def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--recipe", type=Path, default=None)
+    parser.add_argument("--gripper", choices=SUPPORTED_GRIPPERS, default=None)
+    parser.add_argument("--gripper-speed-percent", type=float, default=None)
+    parser.add_argument("--gripper-force-percent", type=float, default=None)
     parser.add_argument("--episodes", type=int, default=32)
     parser.add_argument("--num-envs", type=int, default=32)
     parser.add_argument("--mujoco-episodes", type=int, default=16)
@@ -134,15 +137,18 @@ def _audit_mujoco_trajectories(
     *,
     z_desk_m: float,
     z_flange_floor_m: float,
+    gripper: str = DEFAULT_GRIPPER,
 ) -> dict[str, Any]:
+    grip_spec = get_gripper_spec(gripper)
     spec = BoxTaskSpec.from_packaging_yaml()
-    urdf_path = compose_calibrated_urdf(DEFAULT_EXPECTED_SN)
+    urdf_path = compose_calibrated_urdf(DEFAULT_EXPECTED_SN, gripper=grip_spec.name)
     backend = build_collision_backend(
         urdf_path,
         z_desk_m=z_desk_m,
         box_spec=spec,
         include_box=True,
-        gripper_drive_rad=gripper_g2_gap_m_to_sim_drive(spec.cube_size_m),
+        gripper_drive_rad=grip_spec.gap_m_to_sim_drive(spec.cube_size_m),
+        gripper=grip_spec.name,
     )
     carry_min_mm = math.inf
     carry_pair = ""
@@ -165,13 +171,13 @@ def _audit_mujoco_trajectories(
                 raw_gaps.append(float(gaps[i].reshape(-1)[0]))
             if cmds is not None:
                 raw_gaps.append(float(cmds[i].reshape(-1)[0]))
-            unique_gaps = sample_g2_clearance_gaps_m(*raw_gaps)
+            unique_gaps = sample_gripper_clearance_gaps_m(*raw_gaps, gripper=grip_spec.name)
             if unique_gaps:
                 step_results = [
                     backend.check(
                         np.asarray(qs[i], dtype=np.float64),
                         stage="audit",
-                        gripper_drive=gripper_g2_gap_m_to_sim_drive(g_m),
+                        gripper_drive=grip_spec.gap_m_to_sim_drive(g_m),
                     )
                     for g_m in unique_gaps
                 ]
@@ -314,11 +320,15 @@ def main() -> None:
     train_cfg = deepcopy(cfg["train"])
     num_envs = max(1, min(int(args.num_envs), int(args.episodes)))
 
+    resolved_gripper = args.gripper if args.gripper is not None else str(env_cfg.get("gripper", DEFAULT_GRIPPER))
     t0 = time.monotonic()
     env = Sim2RealBoxPickPlaceEnv(
         num_envs=num_envs,
         env_cfg=env_cfg,
         reward_cfg=reward_cfg,
+        gripper=resolved_gripper,
+        gripper_speed_percent=args.gripper_speed_percent,
+        gripper_force_percent=args.gripper_force_percent,
         dr_enabled=bool(args.dr),
         device=args.device,
         seed=int(args.seed),
@@ -359,6 +369,7 @@ def main() -> None:
         mj_subset,
         z_desk_m=float(env.z_desk_nominal),
         z_flange_floor_m=float(env.z_flange_floor_m),
+        gripper=env.gripper_name,
     )
 
     def _mean(key: str) -> float:
@@ -366,6 +377,7 @@ def main() -> None:
 
     summary: dict[str, Any] = {
         "checkpoint": str(ckpt_path),
+        "gripper": env.gripper_name,
         "episodes": len(term_records),
         "dr_enabled": bool(args.dr),
         "elapsed_s": round(time.monotonic() - t0, 2),

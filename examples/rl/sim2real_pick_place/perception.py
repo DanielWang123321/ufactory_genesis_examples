@@ -464,6 +464,20 @@ class TabletopCubePerceptor:
                     first_rejection = rej
                 continue
 
+            # Re-verify the unbiased top-face center (cx, cy) against the spawn ROI so
+            # side-face-biased pixel medians near the boundary cannot slip out-of-zone poses through.
+            in_x_top = (
+                self.cfg.spawn_x_range_m is None
+                or self.cfg.spawn_x_range_m[0] <= float(cx) <= self.cfg.spawn_x_range_m[1]
+            )
+            in_y_top = (
+                self.cfg.spawn_y_range_m is None
+                or self.cfg.spawn_y_range_m[0] <= float(cy) <= self.cfg.spawn_y_range_m[1]
+            )
+            if not (in_x_top and in_y_top):
+                outside_roi_count += 1
+                continue
+
             # OpenCV minAreaRect angle is in [-90, 0] or (0, 90]; wrap to [-45, +45) by square symmetry.
             yaw_deg = (float(raw_angle_deg) + 45.0) % 90.0 - 45.0
             box_xy = cv2.boxPoints(((cx, cy), (side_a, side_b), raw_angle_deg)).astype(np.float64)

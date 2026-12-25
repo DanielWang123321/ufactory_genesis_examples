@@ -21,6 +21,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from ufactory.training.rsl_rl import RslRlVecEnvWrapper
 
+from examples.rl.sim2real_pick_place.gripper_profile import DEFAULT_GRIPPER, SUPPORTED_GRIPPERS
 from examples.rl.sim2real_pick_place.rl.checkpoint import write_sim2real_checkpoint_manifest
 from examples.rl.sim2real_pick_place.rl.env import DEFAULT_RECIPE_PATH, Sim2RealBoxPickPlaceEnv
 
@@ -28,6 +29,9 @@ from examples.rl.sim2real_pick_place.rl.env import DEFAULT_RECIPE_PATH, Sim2Real
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--recipe", type=Path, default=DEFAULT_RECIPE_PATH)
+    parser.add_argument("--gripper", choices=SUPPORTED_GRIPPERS, default=None)
+    parser.add_argument("--gripper-speed-percent", type=float, default=None)
+    parser.add_argument("--gripper-force-percent", type=float, default=None)
     parser.add_argument("--num-envs", type=int, default=None)
     parser.add_argument("--max-iterations", type=int, default=None)
     parser.add_argument("--seed", type=int, default=1)
@@ -67,12 +71,16 @@ def main() -> None:
         torch.backends.cudnn.allow_tf32 = True
         torch.cuda.reset_peak_memory_stats()
 
+    resolved_gripper = args.gripper if args.gripper is not None else str(env_cfg.get("gripper", DEFAULT_GRIPPER))
     t_start = time.monotonic()
     env = Sim2RealBoxPickPlaceEnv(
         num_envs=num_envs,
         recipe_path=args.recipe,
         env_cfg=env_cfg,
         reward_cfg=reward_cfg,
+        gripper=resolved_gripper,
+        gripper_speed_percent=args.gripper_speed_percent,
+        gripper_force_percent=args.gripper_force_percent,
         dr_enabled=bool(args.dr),
         device=args.device,
         seed=int(args.seed),
@@ -83,7 +91,14 @@ def main() -> None:
 
     # Save resolved config next to checkpoints for reproducibility.
     resolved = {
-        "environment": {**env_cfg, "num_envs": num_envs, "dr_enabled": bool(args.dr)},
+        "environment": {
+            **env_cfg,
+            "gripper": env.gripper_name,
+            "gripper_speed_percent": env.gripper_speed_percent,
+            "gripper_force_percent": env.gripper_force_percent,
+            "num_envs": num_envs,
+            "dr_enabled": bool(args.dr),
+        },
         "reward": reward_cfg,
         "train": train_cfg,
         "cold_start_s": round(cold_start_s, 3),
@@ -182,6 +197,7 @@ def main() -> None:
     summary = {
         "out_dir": str(out_dir),
         "checkpoint": str(final_ckpt),
+        "gripper": env.gripper_name,
         "num_envs": num_envs,
         "max_iterations": max_iterations,
         "seed": int(args.seed),

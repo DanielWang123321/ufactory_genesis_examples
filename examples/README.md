@@ -13,6 +13,6 @@
 
 | Directory | Purpose |
 |---|---|
-| `rl/` | Bare-arm Reach, tabletop Pick & Place, and Sim2Real box packing (`xArm6` + `Gripper G2` + `D435`); see [RL index](rl/README.md) |
+| `rl/` | Bare-arm Reach, tabletop Pick & Place, and Sim2Real box packing (`xArm6` + `Gripper G2` / `Robotiq 2F-85` + `D435`); see [RL index](rl/README.md) |
 
 For robot visualization, kinematics checks, and trajectory-controlled simulation examples, see [`ufactory_genesis`](https://github.com/xArm-Developer/ufactory_genesis/blob/main/examples/README.md).

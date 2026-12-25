@@ -1,6 +1,6 @@
 # ufactory_genesis_examples
 
-![Python](https://img.shields.io/badge/python-3.12%20%7C%203.13%20%7C%203.14-blue) ![License](https://img.shields.io/badge/license-MIT-green) ![Version](https://img.shields.io/badge/version-0.1.0-blue) ![CI](https://github.com/DanielWang123321/ufactory_genesis_examples/actions/workflows/ci.yml/badge.svg)
+![Python](https://img.shields.io/badge/python-3.12%20%7C%203.13%20%7C%203.14-blue) ![License](https://img.shields.io/badge/license-MIT-green) ![Version](https://img.shields.io/badge/version-0.1.1-blue) ![CI](https://github.com/DanielWang123321/ufactory_genesis_examples/actions/workflows/ci.yml/badge.svg)
 
 基于 [`ufactory-genesis`](https://github.com/xArm-Developer/ufactory_genesis) 的任务级强化学习（RL）、Sim2Real 与操作示例仓库。
 
@@ -36,7 +36,7 @@ pip install -e ".[rl,dev]"
 
 1. **[Reach：目标到达](examples/rl/reach/README_zh.md)**：裸臂末端到达（`xarm5`、`xarm6`、`xarm7`、`uf850`、`lite6`），成功距离 `< 5 mm`（支持 RSL-RL PPO 与 SB3 PPO/SAC）。
 2. **[Pick & Place：桌面抓放](examples/rl/pick_place/README_zh.md)**：xArm6 + Gripper G2 桌面抓放方块（`g2_calibrated_v1`，v5 契约）。
-3. **[Sim2Real Pick & Place：抓方块装箱](examples/rl/sim2real_pick_place/README_zh.md)**：xArm6 + Gripper G2 + RealSense D435 无力觉 Asymmetric PPO（`obs["policy"]` 33D / `obs["critic"]` 52D），含 Stage A 确定性基线与分级真机执行器。
+3. **[Sim2Real Pick & Place：抓方块装箱](examples/rl/sim2real_pick_place/README_zh.md)**：xArm6 + Gripper G2 / Robotiq 2F-85（零样本复用）+ RealSense D435 无力觉 Asymmetric PPO（`obs["policy"]` 33D / `obs["critic"]` 52D），含 Stage A 确定性基线与分级真机执行器。
 
 > Sim2Real 真机运行须严格按 `dry-run` → `air-test --confirm-motion` → `live --confirm-motion` 逐级放行，严禁自动清错；详见 [docs/sim2real_guide.md](docs/sim2real_guide.md) 与 [SECURITY.md](SECURITY.md)。
 

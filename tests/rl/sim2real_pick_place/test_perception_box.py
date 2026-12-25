@@ -252,12 +252,13 @@ def test_inter_trial_wait_cli_and_summary() -> None:
     assert metrics["gate_passed"] is True
 
 
-def test_wait_for_live_cube_polls_until_valid_and_confirms() -> None:
+def test_wait_for_live_cube_polls_until_valid_and_confirms(capsys) -> None:
     dummy_rgb = np.zeros((2, 2, 3), dtype=np.uint8)
     dummy_depth = np.zeros((2, 2), dtype=np.float32)
     miss = CubeDetection(valid=False, reason="no red cube candidate found")
+    oob = CubeDetection(valid=True, reason="ok", cube_center_base_m=(0.438, -0.2103, 0.01))
     hit = CubeDetection(valid=True, reason="ok", cube_center_base_m=(0.35, 0.0, 0.01))
-    seq = [miss, miss, hit, hit]
+    seq = [miss, oob, hit, hit]
 
     class _StubPerceptor:
         def __init__(self) -> None:
@@ -274,14 +275,20 @@ def test_wait_for_live_cube_polls_until_valid_and_confirms() -> None:
         stub,
         None,
         np.eye(4, dtype=np.float64),
-        trial_num=1,
+        trial_num=10,
         total_trials=20,
+        spawn_x_range_m=(0.275, 0.505),
+        spawn_y_range_m=(-0.210, 0.095),
         poll_interval_s=0.01,
-        prompt_interval_s=0.01,
+        prompt_interval_s=0.0,
         settle_after_wait_s=0.02,
     )
     assert det.valid is True
+    assert det.cube_center_base_m == hit.cube_center_base_m
     assert stub.calls == [(3, 3), (1, 3), (1, 3), (2, 3)]
+    out = capsys.readouterr().out
+    assert "[WAITING 10/20]" in out
+    assert "超出安全抓区" in out
 
 
 def test_deterministic_cli_rejects_dry_run_param_writes_and_missing_sn() -> None:
@@ -741,3 +748,80 @@ def test_resolve_d435_color_extrinsic_and_live_verification(tmp_path: Path) -> N
     )
     with pytest.raises(RuntimeError, match="does not match calibration serial"):
         verify_live_d435_calibration(bad_sn_cam, loaded)
+
+
+def test_robotiq_2f_85_geometry_matches_mujoco_mesh_and_plans_preflight() -> None:
+    import mujoco
+    from ufactory.cameras import compute_link_to_frame_transform
+
+    from examples.rl.sim2real_pick_place.box_geometry import (
+        gripper_pad_heights_below_link6_m,
+        sample_gripper_clearance_gaps_m,
+        urdf_drive_joint_z_from_link6,
+    )
+    from examples.rl.sim2real_pick_place.gripper_profile import get_gripper_spec
+
+    grip = get_gripper_spec("robotiq_2f_85")
+    spec = BoxTaskSpec.from_packaging_yaml()
+    urdf_g2 = compose_calibrated_urdf(DEFAULT_EXPECTED_SN, gripper="gripper_g2")
+    urdf_rq = compose_calibrated_urdf(DEFAULT_EXPECTED_SN, gripper="robotiq_2f_85")
+
+    # D435 optical frame transform must stay identical between G2 and Robotiq 2F-85.
+    t_g2 = compute_link_to_frame_transform(urdf_g2, "link6", "d435_color_optical_frame")
+    t_rq = compute_link_to_frame_transform(urdf_rq, "link6", "d435_color_optical_frame")
+    np.testing.assert_allclose(t_rq, t_g2, atol=1e-9)
+
+    # Verify analytic pad tip Z matches actual MuJoCo collision mesh vertices (< 0.05 mm).
+    drive_z = urdf_drive_joint_z_from_link6(urdf_rq, gripper="robotiq_2f_85")
+    pad_ctr_30, pad_tip_30 = gripper_pad_heights_below_link6_m(
+        0.030, drive_z_from_link6_m=drive_z, gripper="robotiq_2f_85"
+    )
+    assert 0.156 < pad_ctr_30 < 0.158
+    assert 0.175 < pad_tip_30 < 0.177
+
+    backend = build_collision_backend(
+        urdf_rq,
+        z_desk_m=DEFAULT_DESK_Z_M,
+        box_spec=spec,
+        include_box=True,
+        gripper_drive_rad=grip.gap_m_to_sim_drive(0.030),
+        gripper="robotiq_2f_85",
+    )
+    q0 = np.zeros(6, dtype=np.float64)
+    backend.check(q0, stage="probe", gripper_drive=grip.gap_m_to_sim_drive(0.030))
+    m, data = backend.model, backend.data
+    l6_id = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, "link6")
+    l6_pos = data.xpos[l6_id]
+    l6_rot = data.xmat[l6_id].reshape(3, 3)
+    lf_id = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, "robotiq_2f_85_left_finger")
+    max_z = -math.inf
+    for gid in range(m.ngeom):
+        if m.geom_bodyid[gid] != lf_id or m.geom_type[gid] != mujoco.mjtGeom.mjGEOM_MESH:
+            continue
+        mid = m.geom_dataid[gid]
+        v0, vn = m.mesh_vertadr[mid], m.mesh_vertnum[mid]
+        vw = m.mesh_vert[v0 : v0 + vn] @ data.geom_xmat[gid].reshape(3, 3).T + data.geom_xpos[gid]
+        vl6 = (vw - l6_pos) @ l6_rot
+        max_z = max(max_z, float(vl6[:, 2].max()))
+    assert abs(max_z - pad_tip_30) < 5e-5
+
+    # Max-reach peak (10.71 mm) is injected across [0.005, 0.030].
+    gaps = sample_gripper_clearance_gaps_m(0.005, 0.030, gripper="robotiq_2f_85")
+    assert any(abs(g - grip.max_reach_gap_m) < 1e-6 for g in gaps)
+
+    # Full 8-segment Stage A planning preflight passes on Robotiq 2F-85.
+    q_start = np.array([-0.007, -0.553, -0.449, 0.003, 1.002, -0.003], dtype=np.float64)
+    det = CubeDetection(
+        valid=True,
+        reason="ok",
+        cube_center_base_m=(0.379, -0.035, DEFAULT_DESK_Z_M + 0.015),
+        cube_top_z_m=DEFAULT_DESK_Z_M + 0.030,
+        cube_height_m=0.030,
+        cube_yaw_deg=12.0,
+        z_desk_m=DEFAULT_DESK_Z_M,
+    )
+    plan = plan_pick_place_trial(backend, urdf_rq, spec, q_start, det, gripper="robotiq_2f_85")
+    assert len(plan.preflight) == 8
+    for item in plan.preflight:
+        floor_mm = 4.0 if item.label in ("pregrasp->grasp", "grasp->lift") else 10.0
+        assert item.min_dist_mm >= floor_mm, f"{item.label}: {item.min_dist_mm} < {floor_mm}"

@@ -71,3 +71,44 @@ def test_env_contract_zero_force_leakage_and_rollout() -> None:
         assert term.dtype == torch.bool and trunc.dtype == torch.bool
         assert torch.isfinite(obs["policy"]).all() and torch.isfinite(obs["critic"]).all()
         assert "log" in extras
+
+
+def test_env_contract_robotiq_2f_85_zero_force_leakage_and_rollout() -> None:
+    from examples.rl.sim2real_pick_place.rl.env import (
+        NUM_ACTIONS,
+        NUM_CRITIC_OBS,
+        NUM_POLICY_OBS,
+        Sim2RealBoxPickPlaceEnv,
+    )
+
+    env = Sim2RealBoxPickPlaceEnv(num_envs=4, gripper="robotiq_2f_85", dr_enabled=True, seed=11)
+    assert env.gripper_name == "robotiq_2f_85"
+    obs, _ = env.reset()
+    assert obs["policy"].shape == (4, NUM_POLICY_OBS)
+    assert obs["critic"].shape == (4, NUM_CRITIC_OBS)
+    assert torch.isfinite(obs["policy"]).all()
+    assert torch.isfinite(obs["critic"]).all()
+    assert float(obs["policy"][:, 18].max().item()) <= 0.084 + 1e-5
+
+    torch.manual_seed(999)
+    obs_before = env.get_observations()
+    orig_l = env.left_contact_force.clone()
+    orig_r = env.right_contact_force.clone()
+    env.left_contact_force = torch.full_like(orig_l, 15.0)
+    env.right_contact_force = torch.full_like(orig_r, 9.5)
+    torch.manual_seed(999)
+    obs_after = env.get_observations()
+    assert float((obs_after["policy"] - obs_before["policy"]).abs().max().item()) == 0.0
+    assert float((obs_after["critic"][:, 43:45] - obs_before["critic"][:, 43:45]).abs().min().item()) > 1.0
+    env.left_contact_force = orig_l
+    env.right_contact_force = orig_r
+
+    gen = torch.Generator(device=env.device).manual_seed(321)
+    for _ in range(10):
+        act = torch.rand(4, NUM_ACTIONS, generator=gen, device=env.device, dtype=env.dtype) * 2.0 - 1.0
+        obs, rew, term, trunc, extras = env.step(act)
+        assert obs["policy"].shape == (4, NUM_POLICY_OBS)
+        assert obs["critic"].shape == (4, NUM_CRITIC_OBS)
+        assert rew.shape == (4,) and torch.isfinite(rew).all()
+        assert term.dtype == torch.bool and trunc.dtype == torch.bool
+        assert "log" in extras

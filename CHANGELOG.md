@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.1.1] — 2026-12-25
+
+### Added
+
+- Added zero-shot **Robotiq 2F-85** support (`--gripper robotiq_2f_85`) across `examples/rl/sim2real_pick_place/` (`gripper_profile.py`, `box_geometry.py`, `rl/{env,train,evaluate,audit_policy}.py`, `viz/genesis_closed_loop.py`, `deterministic_pick_place.py`, and `rl_runner.py`), enabling direct reuse of existing Gripper G2 policies without retraining (`254/256 = 99.22%` Full-DR sim blind eval, `0/16` MuJoCo audit collisions, and `20/20 = 100%` physical boxed real-robot runs on xArm6).
+- Added `--apply-controller-params`, `--collision-sensitivity`, `--gripper-speed-pct`, `--gripper-force-pct`, and `--robotiq-gpo-open/closed` controls to `rl_runner.py`, along with full-stroke `[0, 85 mm]` activation preflight, default `15%` low-force grasping, transient `gFLT=0x09` reread recovery, and dedicated Robotiq unit/env contract tests.
+
+### Fixed
+
+- Re-verified the unbiased top-face center `(cx, cy)` against `spawn_x_range_m` / `spawn_y_range_m` in `perception.py` and checked spawn-zone bounds inside `_wait_for_live_cube`, so out-of-FOV or out-of-zone cubes prompt and wait on the current trial instead of burning/skipping trials as `plan_rejected`.
+
 ## [0.1.0] — 2026-12-25
 
 - Initial standalone repository split out from [`xArm-Developer/ufactory_genesis`](https://github.com/xArm-Developer/ufactory_genesis).

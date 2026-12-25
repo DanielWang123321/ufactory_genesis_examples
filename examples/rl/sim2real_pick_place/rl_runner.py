@@ -26,7 +26,7 @@ import torch
 from numpy.typing import NDArray
 from rsl_rl.models import MLPModel
 from tensordict import TensorDict
-from ufactory.grippers.g2 import gripper_g2_gap_m_to_sim_drive, is_g2_object_caught
+from ufactory.grippers.g2 import is_g2_object_caught
 from ufactory.hardware.cameras import RealSenseCamera
 from ufactory.hardware.xarm import (
     MODE_POSITION,
@@ -51,21 +51,21 @@ from examples.rl.sim2real_pick_place.box_geometry import (
     G2_STATUS_STOPPED,
     MAX_ABS_J4_DEG,
     MIN_COLLISION_CLEARANCE_M,
+    RECOMMENDED_COLLISION_SENSITIVITY,
     SCAN_FLANGE_POS_M,
     SPAWN_X_RANGE_M,
     SPAWN_Y_RANGE_M,
     BoxTaskSpec,
-    _urdf_drive_joint_z_from_link6,
     build_collision_backend,
-    check_g2_gap_sweep_clearance,
+    check_gripper_gap_sweep_clearance,
     check_segment_clearance,
     choose_symmetric_yaw_deg,
     compose_calibrated_urdf,
     flange_target_matrix,
-    g2_pad_heights_below_link6_m,
+    gripper_pad_heights_below_link6_m,
     resolve_d435_color_extrinsic,
-    sample_g2_clearance_gaps_m,
     solve_ik_dls,
+    urdf_drive_joint_z_from_link6,
     validate_ik_solution,
     verify_live_d435_calibration,
 )
@@ -74,11 +74,20 @@ from examples.rl.sim2real_pick_place.box_geometry import (
 )
 from examples.rl.sim2real_pick_place.deterministic_pick_place import (
     EMPTY_SPAWN_REASONS,
-    _check_arm_and_g2_readonly,
+    _apply_controller_params,
+    _check_arm_and_gripper_readonly,
     _countdown_wait,
     _move_g2,
     _save_frame,
     _wait_for_live_cube,
+)
+from examples.rl.sim2real_pick_place.gripper_profile import (
+    DEFAULT_GRIPPER,
+    SUPPORTED_GRIPPERS,
+    GripperStatus,
+    Sim2RealGripperIO,
+    create_gripper_io,
+    get_gripper_spec,
 )
 from examples.rl.sim2real_pick_place.perception import CubeDetection, CubePerceptionConfig, TabletopCubePerceptor
 from examples.rl.sim2real_pick_place.rl.checkpoint import validate_and_load_sim2real_checkpoint
@@ -129,8 +138,9 @@ def _classify_timeout_end(
     g_status: int,
     *,
     open_clear_gap_mm: float = 55.0,
+    caught_override: bool | None = None,
 ) -> str | None:
-    """Return an abort reason when a timed-out rollout may still hold an object or G2 feedback fails."""
+    """Return an abort reason when a timed-out rollout may still hold an object or gripper feedback fails."""
     if int(g_code) != 0 or int(gs_code) != 0:
         return f"poll_error_timeout_end_{int(g_code)}_{int(gs_code)}"
     try:
@@ -139,7 +149,8 @@ def _classify_timeout_end(
         return "poll_error_timeout_end_invalid_gap"
     if not math.isfinite(gap_mm):
         return "poll_error_timeout_end_nonfinite_gap"
-    if is_g2_caught_valid(int(g_status), gap_mm):
+    is_caught = is_g2_caught_valid(int(g_status), gap_mm) if caught_override is None else bool(caught_override)
+    if is_caught:
         return f"timeout_holding_g2_{int(round(gap_mm))}mm"
     if mode == "live" and gap_mm < float(open_clear_gap_mm):
         return f"timeout_unconfirmed_release_g2_{int(round(gap_mm))}mm"
@@ -426,7 +437,9 @@ class SafetyGuard:
         max_ik_pos_err_m: float = 0.001,
         max_ik_rot_err_deg: float = 0.5,
         min_clearance_m: float = DEFAULT_RL_MIN_CLEARANCE_M,
+        gripper: str = DEFAULT_GRIPPER,
     ) -> None:
+        self.gripper_spec = get_gripper_spec(gripper)
         min_clear = float(min_clearance_m)
         if not math.isfinite(min_clear) or min_clear < 0.0:
             raise ValueError(f"min_clearance_m must be finite and >= 0, got {min_clearance_m!r}")
@@ -557,7 +570,7 @@ class SafetyGuard:
                 return GuardResult(False, q_start, sp, 0.0, -math.inf, "", "non_finite_dq_prev")
 
         try:
-            gaps_to_check = sample_g2_clearance_gaps_m(g2_gap_now_m, g2_gap_target_m)
+            gaps_to_check = self.gripper_spec.sample_clearance_gaps_m(g2_gap_now_m, g2_gap_target_m)
         except ValueError:
             return GuardResult(False, q_start, sp, 0.0, -math.inf, "", "non_finite_g2_gap")
 
@@ -736,7 +749,7 @@ class SafetyGuard:
                 for g_m in gaps_to_check:
                     colliding, min_dist_m, pair = self._check_substep_clearance(
                         q_sub,
-                        gripper_drive=gripper_g2_gap_m_to_sim_drive(g_m),
+                        gripper_drive=self.gripper_spec.gap_m_to_sim_drive(g_m),
                     )
                     if not math.isfinite(min_dist_m):
                         return GuardResult(
@@ -880,6 +893,13 @@ def _send_servo_substeps(
     return next_tick_t, None
 
 
+def _read_live_gripper_gap_m(arm: Any, *, label: str, gripper_io: Sim2RealGripperIO) -> float:
+    if gripper_io.spec.name == "gripper_g2":
+        return _read_live_g2_gap_m(arm, label=label)
+    st = gripper_io.read_status_readonly(arm)
+    return gripper_io.spec.clamp_gap_m(st.gap_mm / 1000.0)
+
+
 def _read_live_g2_gap_m(arm: Any, *, label: str) -> float:
     g_code, g_mm = arm.get_gripper_g2_position(check_baud=False)
     if int(g_code) != 0:
@@ -902,23 +922,38 @@ def _open_g2_checked(
     force: int = 50,
     min_clearance_m: float = MIN_COLLISION_CLEARANCE_M,
     label: str,
+    gripper_io: Sim2RealGripperIO | None = None,
+    speed_percent: float | None = None,
+    force_percent: float | None = None,
 ) -> float:
+    io = create_gripper_io("gripper_g2") if gripper_io is None else gripper_io
+    spec = io.spec
     js_code, js = arm.get_joint_states(is_radian=True, num=3)
     if int(js_code) != 0:
         raise RuntimeError(f"get_joint_states failed before {label}: {js_code}")
     q_now = np.asarray(js[0][:6], dtype=np.float64)
-    gap_now_m = _read_live_g2_gap_m(arm, label=label)
-    target_gap_m = max(0.0, min(G2_OPEN_GAP_M, float(target_pos_mm) / 1000.0))
-    check_g2_gap_sweep_clearance(
+    gap_now_m = _read_live_gripper_gap_m(arm, label=label, gripper_io=io)
+    target_gap_m = spec.clamp_gap_m(float(target_pos_mm) / 1000.0)
+    check_gripper_gap_sweep_clearance(
         backend,
         q_now,
         gap_now_m,
         target_gap_m,
         label=label,
         min_clearance_m=min_clearance_m,
+        gripper=spec.name,
     )
-    _move_g2(arm, pos_mm=target_pos_mm, speed_mm_s=speed_mm_s, force=force, require_reached=True)
-    return _read_live_g2_gap_m(arm, label=f"{label}_confirm")
+    if spec.name == "gripper_g2":
+        _move_g2(arm, pos_mm=target_pos_mm, speed_mm_s=speed_mm_s, force=force, require_reached=True)
+    else:
+        io.move_gap_blocking(
+            arm,
+            pos_mm=target_pos_mm,
+            speed_percent=spec.default_speed_percent if speed_percent is None else float(speed_percent),
+            force_percent=spec.default_force_percent if force_percent is None else float(force_percent),
+            require_reached=True,
+        )
+    return _read_live_gripper_gap_m(arm, label=f"{label}_confirm", gripper_io=io)
 
 
 def _movej_checked(
@@ -930,13 +965,18 @@ def _movej_checked(
     min_clearance_m: float = MIN_COLLISION_CLEARANCE_M,
     label: str,
     g2_gap_m: float | None = None,
+    gripper_io: Sim2RealGripperIO | None = None,
 ) -> None:
+    io = create_gripper_io("gripper_g2") if gripper_io is None else gripper_io
+    spec = io.spec
     js_code, js = arm.get_joint_states(is_radian=True, num=3)
     if int(js_code) != 0:
         raise RuntimeError(f"get_joint_states failed before {label}: {js_code}")
     q_now = np.asarray(js[0][:6], dtype=np.float64)
-    gap_m = _read_live_g2_gap_m(arm, label=label) if g2_gap_m is None else max(0.0, min(G2_OPEN_GAP_M, float(g2_gap_m)))
-    drive = gripper_g2_gap_m_to_sim_drive(gap_m)
+    gap_m = (
+        _read_live_gripper_gap_m(arm, label=label, gripper_io=io) if g2_gap_m is None else spec.clamp_gap_m(g2_gap_m)
+    )
+    drive = spec.gap_m_to_sim_drive(gap_m)
     check_segment_clearance(
         backend,
         q_now,
@@ -992,7 +1032,8 @@ def _run_dry_run_check(
         cube_top_z_obs = DEFAULT_DESK_Z_M + box_spec.cube_size_m
         cube_yaw_obs = 0.0
 
-    gap_cur_m = max(0.0, min(G2_OPEN_GAP_M, float(g2_gap_mm) / 1000.0))
+    grip_spec = guard.gripper_spec
+    gap_cur_m = grip_spec.clamp_gap_m(float(g2_gap_mm) / 1000.0)
     q_scan, pe_s, re_s = solve_ik_dls(backend, flange_target_matrix(SCAN_FLANGE_POS_M, 0.0), q_arm)
     q_scan = validate_ik_solution(q_scan, pe_s, re_s, label="dry-run SCAN", max_pos_err_m=0.001, max_rot_err_deg=0.3)
     preflight_start_scan = check_segment_clearance(
@@ -1001,15 +1042,16 @@ def _run_dry_run_check(
         q_scan,
         label="start->scan",
         min_clearance_m=MIN_COLLISION_CLEARANCE_M,
-        gripper_drives=(gripper_g2_gap_m_to_sim_drive(gap_cur_m),),
+        gripper_drives=(grip_spec.gap_m_to_sim_drive(gap_cur_m),),
     )
-    preflight_open_g2 = check_g2_gap_sweep_clearance(
+    preflight_open_g2 = check_gripper_gap_sweep_clearance(
         backend,
         q_scan,
         gap_cur_m,
-        G2_OPEN_GAP_M,
+        grip_spec.policy_open_gap_m,
         label="initial_g2_open",
         min_clearance_m=MIN_COLLISION_CLEARANCE_M,
+        gripper=grip_spec.name,
     )
 
     aligned_yaw, box_yaw = _compute_yaw_pair_deg(cube_xy_obs, cube_yaw_obs, box_spec.box_center_xy_m)
@@ -1033,7 +1075,7 @@ def _run_dry_run_check(
         q_pstart,
         label="scan->policy_start",
         min_clearance_m=MIN_COLLISION_CLEARANCE_M,
-        gripper_drives=(gripper_g2_gap_m_to_sim_drive(G2_OPEN_GAP_M),),
+        gripper_drives=(grip_spec.gap_m_to_sim_drive(grip_spec.policy_open_gap_m),),
     )
     ee_pstart, _ = backend.body_pose_in_base("link6", q_pstart)
     ee_pstart_obs = ee_pstart - np.array([0.0, 0.0, float(air_offset_m)], dtype=np.float64)
@@ -1105,8 +1147,11 @@ def _run_dry_run_check(
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", type=Path, default=DEFAULT_CHECKPOINT)
+    parser.add_argument("--gripper", choices=SUPPORTED_GRIPPERS, default=DEFAULT_GRIPPER)
     parser.add_argument("--mode", choices=("dry-run", "air-test", "live"), default="dry-run")
     parser.add_argument("--confirm-motion", action="store_true", help="Required for air-test and live")
+    parser.add_argument("--apply-controller-params", action="store_true")
+    parser.add_argument("--collision-sensitivity", type=int, default=RECOMMENDED_COLLISION_SENSITIVITY)
     parser.add_argument("--ip", default=DEFAULT_IP)
     parser.add_argument("--expected-sn", default=DEFAULT_EXPECTED_SN)
     parser.add_argument("--kinematics-yaml", type=Path, default=None)
@@ -1115,6 +1160,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--trials", type=int, default=1)
     parser.add_argument("--inter-trial-wait-s", type=float, default=0.0)
     parser.add_argument("--speed-scale", type=float, default=1.0)
+    parser.add_argument("--gripper-speed-pct", type=float, default=None)
+    parser.add_argument("--gripper-force-pct", type=float, default=None)
+    parser.add_argument("--robotiq-gpo-open", type=int, default=None)
+    parser.add_argument("--robotiq-gpo-closed", type=int, default=None)
     parser.add_argument("--max-steps", type=int, default=200)
     parser.add_argument("--min-clearance-mm", type=float, default=DEFAULT_RL_MIN_CLEARANCE_MM)
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
@@ -1130,6 +1179,13 @@ def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
     if args.mode in ("air-test", "live") and not args.confirm_motion:
         raise SystemExit(f"Refusing --mode {args.mode} without explicit --confirm-motion")
+    if args.apply_controller_params:
+        if args.mode == "dry-run":
+            raise SystemExit("Refusing --apply-controller-params in read-only --mode dry-run")
+        if not args.confirm_motion:
+            raise SystemExit("Refusing --apply-controller-params without --confirm-motion")
+        if not args.expected_sn:
+            raise SystemExit("Refusing --apply-controller-params without --expected-sn")
     if not (0.1 <= float(args.speed_scale) <= 1.0):
         raise SystemExit("--speed-scale must be within [0.1, 1.0]")
     if not args.ip:
@@ -1145,6 +1201,20 @@ def main(argv: list[str] | None = None) -> None:
     if not math.isfinite(float(args.inter_trial_wait_s)) or float(args.inter_trial_wait_s) < 0.0:
         raise SystemExit("--inter-trial-wait-s must be finite and >= 0")
 
+    grip_spec = get_gripper_spec(args.gripper)
+    gripper_io = create_gripper_io(
+        grip_spec.name,
+        robotiq_gpo_open=args.robotiq_gpo_open,
+        robotiq_gpo_closed=args.robotiq_gpo_closed,
+    )
+    gripper_base_speed_pct = (
+        float(args.gripper_speed_pct) if args.gripper_speed_pct is not None else grip_spec.default_speed_percent
+    )
+    gripper_force_pct = (
+        float(args.gripper_force_pct) if args.gripper_force_pct is not None else grip_spec.default_force_percent
+    )
+    gripper_servo_speed_pct = max(10.0, min(100.0, gripper_base_speed_pct * float(args.speed_scale)))
+
     air_offset_m = AIR_TEST_Z_OFFSET_M if args.mode == "air-test" else 0.0
     run_dir = args.out_dir / f"{args.mode}_{time.strftime('%Y%m%d_%H%M%S')}"
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -1154,15 +1224,16 @@ def main(argv: list[str] | None = None) -> None:
     ctrl_dt = float(env_cfg.get("ctrl_dt", 0.04))
     z_desk_nominal = float(env_cfg.get("z_desk_m", DEFAULT_DESK_Z_M))
     box_spec = BoxTaskSpec.from_packaging_yaml()
-    urdf_path = compose_calibrated_urdf(args.expected_sn, kinematics_yaml=args.kinematics_yaml)
+    urdf_path = compose_calibrated_urdf(args.expected_sn, kinematics_yaml=args.kinematics_yaml, gripper=grip_spec.name)
     model_info = {
+        "gripper": grip_spec.name,
         "urdf_path": str(urdf_path),
         "kinematics_calibrated": args.kinematics_yaml is not None,
         "kinematics_yaml": None if args.kinematics_yaml is None else str(Path(args.kinematics_yaml).resolve()),
     }
-    drive_z = _urdf_drive_joint_z_from_link6(urdf_path)
-    pad_center_below_m, tip_below_cube_m = g2_pad_heights_below_link6_m(
-        box_spec.cube_size_m, drive_z_from_link6_m=drive_z
+    drive_z = urdf_drive_joint_z_from_link6(urdf_path, gripper=grip_spec.name)
+    pad_center_below_m, tip_below_cube_m = gripper_pad_heights_below_link6_m(
+        box_spec.cube_size_m, drive_z_from_link6_m=drive_z, gripper=grip_spec.name
     )
     rim_z = box_spec.rim_z_m(z_desk_nominal)
     cube_tip_clearance_m = float(env_cfg.get("cube_tip_clearance_m", 0.005))
@@ -1192,7 +1263,8 @@ def main(argv: list[str] | None = None) -> None:
         z_desk_m=z_desk_nominal,
         box_spec=box_spec,
         include_box=True,
-        gripper_drive_rad=gripper_g2_gap_m_to_sim_drive(box_spec.cube_size_m),
+        gripper_drive_rad=grip_spec.gap_m_to_sim_drive(box_spec.cube_size_m),
+        gripper=grip_spec.name,
     )
     guard = SafetyGuard(
         backend,
@@ -1207,6 +1279,7 @@ def main(argv: list[str] | None = None) -> None:
         spawn_y_max_m=float(spawn_y_range[1]),
         box_cy_m=box_spec.box_center_xy_m[1],
         min_clearance_m=float(args.min_clearance_mm) / 1000.0,
+        gripper=grip_spec.name,
     )
     perceptor = TabletopCubePerceptor(
         CubePerceptionConfig(
@@ -1223,14 +1296,31 @@ def main(argv: list[str] | None = None) -> None:
     try:
         disable_modbus_baud_autocheck(arm)
         time.sleep(0.3)
-        status_before = _check_arm_and_g2_readonly(arm, args.expected_sn)
+        status_before = _check_arm_and_gripper_readonly(arm, args.expected_sn, gripper_io=gripper_io)
         q_cur = np.asarray(status_before["q_rad"], dtype=np.float64)
         print(f"[PRECHECK] SN={status_before['sn']} state={status_before['state']} err={status_before['error_code']}")
         print(
-            f"[PRECHECK] urdf={urdf_path.name} calibrated={model_info['kinematics_calibrated']} "
-            f"g2={status_before['g2_pos_mm']}mm status={status_before['g2_status']} "
+            f"[PRECHECK] gripper={grip_spec.name} urdf={urdf_path.name} "
+            f"calibrated={model_info['kinematics_calibrated']} "
+            f"gap={status_before['gripper_gap_mm']}mm status={status_before['gripper_status']} "
+            f"activated={status_before['gripper_activated']} "
             f"ckpt={args.checkpoint.name} mode={args.mode} speed_scale={args.speed_scale}"
         )
+
+        status_after_params: dict[str, Any] | None = None
+        if args.apply_controller_params:
+            motion_session_active = True
+            print(
+                f"[PARAMS] Updating tcp_load -> {grip_spec.combined_tool_load_kg} kg "
+                f"{list(grip_spec.combined_tool_com_mm)}, collision_sensitivity -> {args.collision_sensitivity}"
+            )
+            status_after_params = _apply_controller_params(
+                arm,
+                mass_kg=grip_spec.combined_tool_load_kg,
+                com_mm=grip_spec.combined_tool_com_mm,
+                col_sens=args.collision_sensitivity,
+            )
+            print(f"[PARAMS OK] {json.dumps(status_after_params)}")
 
         with RealSenseCamera(serial=args.camera_sn, color_res=(848, 480), depth_res=(848, 480), fps=30) as cam:
             verify_live_d435_calibration(cam, loaded_calib, expected_camera_sn=args.camera_sn)
@@ -1271,8 +1361,8 @@ def main(argv: list[str] | None = None) -> None:
                     pad_center_below_link6_m=pad_center_below_m,
                     z_release_tip_m=z_release_tip,
                     q_arm=q_arm,
-                    g2_gap_mm=float(status_before["g2_pos_mm"]),
-                    g2_status=int(status_before["g2_status"]),
+                    g2_gap_mm=float(status_before["gripper_gap_mm"]),
+                    g2_status=int(status_before["gripper_status"]),
                     det=det,
                     device=args.device,
                     speed_scale=float(args.speed_scale),
@@ -1299,28 +1389,60 @@ def main(argv: list[str] | None = None) -> None:
             prepare_arm_for_motion(arm, mode=MODE_POSITION)
             q_scan, pe_s, re_s = solve_ik_dls(backend, flange_target_matrix(SCAN_FLANGE_POS_M, 0.0), q_cur)
             q_scan = validate_ik_solution(q_scan, pe_s, re_s, label="SCAN", max_pos_err_m=0.001, max_rot_err_deg=0.3)
-            _movej_checked(arm, backend, q_scan, label="start->scan", g2_gap_m=None)
+            _movej_checked(arm, backend, q_scan, label="start->scan", g2_gap_m=None, gripper_io=gripper_io)
+            if grip_spec.name != "gripper_g2":
+                gripper_io.prepare_for_motion(
+                    arm,
+                    preflight_full_stroke_cb=lambda: check_gripper_gap_sweep_clearance(
+                        backend,
+                        q_scan,
+                        0.0,
+                        grip_spec.open_gap_m,
+                        label="gripper_activate_full_stroke",
+                        min_clearance_m=MIN_COLLISION_CLEARANCE_M,
+                        gripper=grip_spec.name,
+                    ),
+                )
             try:
                 _open_g2_checked(
                     arm,
                     backend,
-                    target_pos_mm=84.0,
+                    target_pos_mm=grip_spec.policy_open_gap_mm,
                     speed_mm_s=G2_DEFAULT_SPEED_MM_S,
                     force=50,
                     min_clearance_m=MIN_COLLISION_CLEARANCE_M,
                     label="initial_g2_open",
+                    gripper_io=gripper_io,
+                    speed_percent=gripper_base_speed_pct,
+                    force_percent=gripper_force_pct,
                 )
             except RuntimeError as exc:
-                raise RuntimeError(f"initial G2 open failed: {exc}") from exc
+                grip_lbl = "G2" if grip_spec.name == "gripper_g2" else grip_spec.display_name
+                raise RuntimeError(f"initial {grip_lbl} open failed: {exc}") from exc
 
             trial_results: list[dict[str, Any]] = []
             half_in_x = box_spec.box_outer_size_m[0] * 0.5 - box_spec.box_wall_thickness_m - 0.015
             half_in_y = box_spec.box_outer_size_m[1] * 0.5 - box_spec.box_wall_thickness_m - 0.015
             g2_servo_speed_mm_s = max(15, int(round(G2_DEFAULT_SPEED_MM_S * float(args.speed_scale))))
             throttler = G2CommandThrottler(
-                initial_gap_m=G2_OPEN_GAP_M,
+                initial_gap_m=grip_spec.policy_open_gap_m,
                 action_scale_gap_m=float(env_cfg.get("action_scale_gap_m", 0.008)) * float(args.speed_scale),
+                max_gap_m=grip_spec.policy_open_gap_m,
             )
+
+            def _send_active_gripper_async(
+                arm_obj: Any, pos_mm: int, *, speed_mm_s: int = G2_DEFAULT_SPEED_MM_S
+            ) -> int:
+                if grip_spec.name == "gripper_g2":
+                    return _send_g2_async(
+                        arm_obj, pos_mm, speed_mm_s=speed_mm_s, force_pct=int(round(gripper_force_pct))
+                    )
+                return gripper_io.send_gap_async(
+                    arm_obj,
+                    float(pos_mm),
+                    speed_percent=gripper_servo_speed_pct,
+                    force_percent=gripper_force_pct,
+                )
 
             for trial_idx in range(1, int(args.trials) + 1):
                 if trial_idx > 1 and float(args.inter_trial_wait_s) > 0.0:
@@ -1336,7 +1458,13 @@ def main(argv: list[str] | None = None) -> None:
                 t_base_cam = t_base_scan @ t_link6_cam
                 if args.mode == "live":
                     det, rgb, depth_m = _wait_for_live_cube(
-                        perceptor, cam, t_base_cam, trial_num=trial_idx, total_trials=int(args.trials)
+                        perceptor,
+                        cam,
+                        t_base_cam,
+                        trial_num=trial_idx,
+                        total_trials=int(args.trials),
+                        spawn_x_range_m=spawn_x_range,
+                        spawn_y_range_m=spawn_y_range,
                     )
                 else:
                     det, rgb, depth_m, _ = perceptor.capture_and_detect(cam, t_base_cam, warmup=4, samples=3)
@@ -1420,7 +1548,14 @@ def main(argv: list[str] | None = None) -> None:
                 q_pstart = validate_ik_solution(
                     q_pstart, pe_p, re_p, label="policy start", max_pos_err_m=0.001, max_rot_err_deg=0.3
                 )
-                _movej_checked(arm, backend, q_pstart, label="scan->policy_start", g2_gap_m=G2_OPEN_GAP_M)
+                _movej_checked(
+                    arm,
+                    backend,
+                    q_pstart,
+                    label="scan->policy_start",
+                    g2_gap_m=grip_spec.policy_open_gap_m,
+                    gripper_io=gripper_io,
+                )
                 prepare_arm_for_motion(arm, mode=MODE_SERVO)
 
                 box_rel_pos = (box_spec.box_center_xy_m[0], box_spec.box_center_xy_m[1], z_release_tip)
@@ -1433,7 +1568,7 @@ def main(argv: list[str] | None = None) -> None:
                 sub_dt = ctrl_dt / 4.0
                 t_prev_poll = time.perf_counter()
                 next_tick_t: float | None = None
-                throttler.reset(initial_gap_m=G2_OPEN_GAP_M, now_s=time.monotonic())
+                throttler.reset(initial_gap_m=grip_spec.policy_open_gap_m, now_s=time.monotonic())
 
                 ever_over_box = False
                 carrying_cube = False
@@ -1457,11 +1592,31 @@ def main(argv: list[str] | None = None) -> None:
                         pre_t0 = time.perf_counter()
                         _assert_live_arm_healthy(arm)
                         js_code, js = arm.get_joint_states(is_radian=True, num=3)
-                        g_code, g_mm = arm.get_gripper_g2_position(check_baud=False)
-                        gs_code, g_status = arm.get_gripper_status()
-                        if int(js_code) != 0 or int(g_code) != 0 or int(gs_code) != 0:
-                            aborted_reason = f"poll_error_js{js_code}_g{g_code}_gs{gs_code}"
-                            break
+                        if grip_spec.name == "gripper_g2":
+                            g_code, g_mm_raw = arm.get_gripper_g2_position(check_baud=False)
+                            gs_code, g_status_raw = arm.get_gripper_status()
+                            if int(js_code) != 0 or int(g_code) != 0 or int(gs_code) != 0:
+                                aborted_reason = f"poll_error_js{js_code}_g{g_code}_gs{gs_code}"
+                                break
+                            g_mm_f = float(g_mm_raw)
+                            g_status = int(g_status_raw)
+                            g_raw_reg: int | None = None
+                            caught_hw = is_g2_caught_valid(g_status, g_mm_f)
+                            obs_g2_status = (
+                                G2_STATUS_CAUGHT
+                                if caught_hw
+                                else (G2_STATUS_STOPPED if (g_status & 0x03) == G2_STATUS_CAUGHT else g_status)
+                            )
+                        else:
+                            poll_code, g_st = gripper_io.read_poll_step(arm)
+                            if int(js_code) != 0 or int(poll_code) != 0 or g_st is None:
+                                aborted_reason = f"poll_error_js{js_code}_g{poll_code}_gs{poll_code}"
+                                break
+                            g_mm_f = float(g_st.gap_mm)
+                            g_status = int(g_st.raw_status)
+                            g_raw_reg = g_st.raw_register
+                            caught_hw = g_st.is_caught_valid(max_caught_gap_mm=G2_MAX_CAUGHT_GAP_MM)
+                            obs_g2_status = g_st.to_policy_g2_status(max_caught_gap_mm=G2_MAX_CAUGHT_GAP_MM)
                         q_arm = np.asarray(js[0][:6], dtype=np.float64)
                         qd_arm = np.asarray(js[1][:6], dtype=np.float64)
                         efforts_nm = [float(v) for v in js[2][:6]]
@@ -1477,14 +1632,8 @@ def main(argv: list[str] | None = None) -> None:
                         ee_vel_lpf = 0.5 * ee_vel_lpf + 0.5 * ee_vel_raw
                         ee_prev = ee_now.copy()
 
-                        caught_hw = is_g2_caught_valid(g_status, float(g_mm))
                         if caught_hw:
                             press_protect_steps += 1
-                        obs_g2_status = (
-                            G2_STATUS_CAUGHT
-                            if caught_hw
-                            else (G2_STATUS_STOPPED if (int(g_status) & 0x03) == G2_STATUS_CAUGHT else int(g_status))
-                        )
 
                         ee_now_obs = ee_now - np.array([0.0, 0.0, air_offset_m], dtype=np.float64)
                         obs = build_policy_obs(
@@ -1492,7 +1641,7 @@ def main(argv: list[str] | None = None) -> None:
                             qd_arm_rad_s=qd_arm,
                             ee_pos_m=ee_now_obs,
                             ee_vel_m_s=ee_vel_lpf,
-                            g2_gap_mm=float(g_mm),
+                            g2_gap_mm=min(grip_spec.policy_open_gap_mm, g_mm_f),
                             g2_status=obs_g2_status,
                             cube_xy_obs_m=cube_xy_obs,
                             cube_top_z_obs_m=cube_top_z_obs,
@@ -1513,7 +1662,7 @@ def main(argv: list[str] | None = None) -> None:
                             aligned_yaw_deg=aligned_yaw,
                             box_yaw_deg=box_yaw,
                             block_descent=caught_hw,
-                            g2_gap_now_m=float(g_mm) / 1000.0,
+                            g2_gap_now_m=g_mm_f / 1000.0,
                             g2_gap_target_m=g2_target_gap_m,
                         )
                         pre_ms = (time.perf_counter() - pre_t0) * 1000.0
@@ -1522,7 +1671,7 @@ def main(argv: list[str] | None = None) -> None:
                             step_fh.write(json.dumps({"step": step_i, "accepted": False, "reason": gr.reason}) + "\n")
                             break
 
-                        suppress_close_below = float(g_mm) + G2_CAUGHT_SUPPRESS_MARGIN_MM if caught_hw else None
+                        suppress_close_below = g_mm_f + G2_CAUGHT_SUPPRESS_MARGIN_MM if caught_hw else None
                         g2_sent_mm = throttler.step(
                             float(act[3]),
                             time.monotonic(),
@@ -1537,6 +1686,7 @@ def main(argv: list[str] | None = None) -> None:
                             next_tick_t=next_tick_t,
                             g2_sent_mm=g2_sent_mm,
                             g2_servo_speed_mm_s=g2_servo_speed_mm_s,
+                            g2_sender_fn=_send_active_gripper_async,
                         )
                         if aborted_reason is not None:
                             break
@@ -1557,7 +1707,6 @@ def main(argv: list[str] | None = None) -> None:
                         )
                         over_box_now = in_box_xy and float(ee_now[2]) - pad_center_below_m >= rim_z + air_offset_m
                         caught = caught_hw
-                        g_mm_f = float(g_mm)
                         ee_mm_rounded = [round(float(v) * 1000.0, 2) for v in ee_now]
                         if caught:
                             caught_steps += 1
@@ -1586,24 +1735,23 @@ def main(argv: list[str] | None = None) -> None:
                         if released_in_box and not caught and g_mm_f >= 55.0:
                             release_completed = True
 
-                        step_fh.write(
-                            json.dumps(
-                                {
-                                    "step": step_i,
-                                    "pre_ms": round(pre_ms, 2),
-                                    "ee_mm": ee_mm_rounded,
-                                    "g2_mm": int(g_mm),
-                                    "g2_status": int(g_status),
-                                    "g2_sent_mm": g2_sent_mm,
-                                    "press_protect": caught_hw,
-                                    "currents_a": [round(v, 3) for v in currents_a],
-                                    "efforts_nm": [round(v, 3) for v in efforts_nm],
-                                    "min_dist_mm": round(gr.min_dist_mm, 2),
-                                    "act": [round(float(v), 3) for v in prev_act],
-                                }
-                            )
-                            + "\n"
-                        )
+                        step_rec: dict[str, Any] = {
+                            "step": step_i,
+                            "pre_ms": round(pre_ms, 2),
+                            "ee_mm": ee_mm_rounded,
+                            "g2_mm": int(round(g_mm_f)),
+                            "gripper_gap_mm": round(g_mm_f, 2),
+                            "g2_status": int(g_status),
+                            "g2_sent_mm": g2_sent_mm,
+                            "press_protect": caught_hw,
+                            "currents_a": [round(v, 3) for v in currents_a],
+                            "efforts_nm": [round(v, 3) for v in efforts_nm],
+                            "min_dist_mm": round(gr.min_dist_mm, 2),
+                            "act": [round(float(v), 3) for v in prev_act],
+                        }
+                        if g_raw_reg is not None:
+                            step_rec["gpo_raw"] = g_raw_reg
+                        step_fh.write(json.dumps(step_rec) + "\n")
                         if release_completed:
                             break
 
@@ -1617,15 +1765,31 @@ def main(argv: list[str] | None = None) -> None:
                     and release_completed
                 )
                 if aborted_reason is None and not release_completed:
-                    end_g_code, end_g_mm = arm.get_gripper_g2_position(check_baud=False)
-                    end_gs_code, end_g_status = arm.get_gripper_status()
-                    aborted_reason = _classify_timeout_end(
-                        args.mode,
-                        end_g_code,
-                        end_g_mm,
-                        end_gs_code,
-                        end_g_status,
-                    )
+                    if grip_spec.name == "gripper_g2":
+                        end_g_code, end_g_mm = arm.get_gripper_g2_position(check_baud=False)
+                        end_gs_code, end_g_status = arm.get_gripper_status()
+                        aborted_reason = _classify_timeout_end(
+                            args.mode,
+                            end_g_code,
+                            end_g_mm,
+                            end_gs_code,
+                            end_g_status,
+                        )
+                    else:
+                        end_poll_code, end_st = gripper_io.read_poll_step(arm)
+                        end_st_val: GripperStatus | None = end_st
+                        aborted_reason = _classify_timeout_end(
+                            args.mode,
+                            end_poll_code,
+                            0.0 if end_st_val is None else end_st_val.gap_mm,
+                            end_poll_code,
+                            0 if end_st_val is None else end_st_val.raw_status,
+                            caught_override=(
+                                None
+                                if end_st_val is None
+                                else end_st_val.is_caught_valid(max_caught_gap_mm=G2_MAX_CAUGHT_GAP_MM)
+                            ),
+                        )
                 hardware_fault = aborted_reason is not None and aborted_reason.startswith(_HARDWARE_ABORT_PREFIXES)
                 if aborted_reason is not None and not hardware_fault:
                     err_now = int(getattr(arm, "error_code", 0) or 0)
@@ -1700,18 +1864,22 @@ def main(argv: list[str] | None = None) -> None:
                     confirmed_open_gap_m = _open_g2_checked(
                         arm,
                         backend,
-                        target_pos_mm=84.0,
+                        target_pos_mm=grip_spec.policy_open_gap_mm,
                         speed_mm_s=G2_DEFAULT_SPEED_MM_S,
                         force=50,
                         min_clearance_m=guard.min_clearance_m,
                         label="post_trial_g2_open",
+                        gripper_io=gripper_io,
+                        speed_percent=gripper_base_speed_pct,
+                        force_percent=gripper_force_pct,
                     )
                 except RuntimeError as exc:
                     try:
                         arm.set_state(REPORT_STATE_STOPPING)
                     except Exception:
                         pass
-                    raise RuntimeError(f"post-trial G2 open failed: {exc}") from exc
+                    grip_lbl = "G2" if grip_spec.name == "gripper_g2" else grip_spec.display_name
+                    raise RuntimeError(f"post-trial {grip_lbl} open failed: {exc}") from exc
                 _movej_checked(
                     arm,
                     backend,
@@ -1719,6 +1887,7 @@ def main(argv: list[str] | None = None) -> None:
                     min_clearance_m=guard.min_clearance_m,
                     label="policy_end->scan",
                     g2_gap_m=confirmed_open_gap_m,
+                    gripper_io=gripper_io,
                 )
                 if args.mode == "live":
                     det_post, rgb_post, depth_post, _ = perceptor.capture_and_detect(

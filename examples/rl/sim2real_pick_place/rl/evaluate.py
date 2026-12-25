@@ -27,6 +27,7 @@ if str(REPO_ROOT) not in sys.path:
 from ufactory.training import assert_actor_only_obs_group
 from ufactory.training.rsl_rl import RslRlVecEnvWrapper, rsl_rl_inference_policy
 
+from examples.rl.sim2real_pick_place.gripper_profile import DEFAULT_GRIPPER, SUPPORTED_GRIPPERS
 from examples.rl.sim2real_pick_place.rl.checkpoint import validate_and_load_sim2real_checkpoint
 from examples.rl.sim2real_pick_place.rl.env import DEFAULT_RECIPE_PATH, Sim2RealBoxPickPlaceEnv
 
@@ -35,6 +36,9 @@ def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--recipe", type=Path, default=None)
+    parser.add_argument("--gripper", choices=SUPPORTED_GRIPPERS, default=None)
+    parser.add_argument("--gripper-speed-percent", type=float, default=None)
+    parser.add_argument("--gripper-force-percent", type=float, default=None)
     parser.add_argument("--episodes", type=int, default=16)
     parser.add_argument("--num-envs", type=int, default=16)
     parser.add_argument("--seed", type=int, default=42)
@@ -143,10 +147,14 @@ def main() -> None:
     record_video = args.record_video is not None
     num_envs = 1 if record_video else max(1, min(int(args.num_envs), int(args.episodes)))
 
+    resolved_gripper = args.gripper if args.gripper is not None else str(env_cfg.get("gripper", DEFAULT_GRIPPER))
     env = Sim2RealBoxPickPlaceEnv(
         num_envs=num_envs,
         env_cfg=env_cfg,
         reward_cfg=reward_cfg,
+        gripper=resolved_gripper,
+        gripper_speed_percent=args.gripper_speed_percent,
+        gripper_force_percent=args.gripper_force_percent,
         dr_enabled=bool(args.dr),
         high_fidelity=record_video,
         capture=record_video,
@@ -172,6 +180,7 @@ def main() -> None:
     elapsed_s = time.monotonic() - t0
     summary = _summarize_records(records, elapsed_s)
     summary["checkpoint"] = str(ckpt_path)
+    summary["gripper"] = env.gripper_name
     summary["dr_enabled"] = bool(args.dr)
     summary["actor_only_obs_dim"] = int(env.num_obs)
 
