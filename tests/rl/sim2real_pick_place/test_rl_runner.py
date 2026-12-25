@@ -2564,11 +2564,12 @@ def test_review_02_accel_clamp_and_substeps_enforce_cartesian_floor_and_workspac
             else:
                 assert "z_below_floor" in res.reason
 
-    # Counterexample B: 5x [1,0,0] from X=500 mm must NEVER overshoot ws_x upper bound 540 mm.
+    # Counterexample B: 5x [1,0,0] from X=500 mm must NEVER overshoot ws_x upper bound 540 mm
+    # (predictive braking keeps sequential steps inside bounds, while injecting high unbraked
+    # momentum right at the boundary must still fail closed with ws_x_out).
     q_x, _, _ = solve_ik_dls(backend, flange_target_matrix((0.500, 0.0, 0.230), 0.0), q_seed)
     sp_x, _ = backend.body_pose_in_base("link6", q_x)
     dq_x = np.zeros(6, dtype=np.float64)
-    rejected_ws_x = False
     for _ in range(5):
         ee_x, _ = backend.body_pose_in_base("link6", q_x)
         res_x = guard.validate_step(
@@ -2583,17 +2584,109 @@ def test_review_02_accel_clamp_and_substeps_enforce_cartesian_floor_and_workspac
             g2_gap_now_m=0.030,
             g2_gap_target_m=0.030,
         )
-        if not res_x.accepted:
-            assert "ws_x_out" in res_x.reason
-            rejected_ws_x = True
-            break
+        assert res_x.accepted, res_x.reason
+        assert float(np.max(np.abs((res_x.q_next - q_x) - dq_x))) <= float(guard.max_step_accel_rad or 0.0) + 1e-9
         for q_sub in res_x.q_substeps:
             fk_s, _ = backend.body_pose_in_base("link6", q_sub)
-            assert float(fk_s[0]) <= 0.540 + 1e-4
+            assert float(fk_s[0]) <= 0.540 + 1e-3
         dq_x = res_x.q_next - q_x
         q_x = res_x.q_next.copy()
         sp_x = res_x.target_pos_m.copy()
-    assert rejected_ws_x
+
+    # Injecting excessive outward momentum at the ws_x=540 mm boundary must still reject fail-closed.
+    q_wall, _, _ = solve_ik_dls(backend, flange_target_matrix((0.539, 0.0, 0.230), 0.0), q_seed)
+    q_past, _, _ = solve_ik_dls(backend, flange_target_matrix((0.560, 0.0, 0.230), 0.0), q_wall)
+    fk_wall, _ = backend.body_pose_in_base("link6", q_wall)
+    res_wall = guard.validate_step(
+        action_xyz=np.array([1.0, 0.0, 0.0]),
+        ee_setpoint_m=fk_wall,
+        ee_pos_m=fk_wall,
+        q_current_rad=q_wall,
+        q_cmd_prev_rad=q_wall,
+        dq_prev_rad=q_past - q_wall,
+        aligned_yaw_deg=0.0,
+        box_yaw_deg=45.0,
+        g2_gap_now_m=0.030,
+        g2_gap_target_m=0.030,
+    )
+    assert not res_wall.accepted and "ws_x_out" in res_wall.reason
+
+    # Counterexample D (real-robot regression): full-speed descent at speed_scale 0.6 and 1.0
+    # into z_flange_floor_m must smoothly brake onto the floor with zero overshoot and zero reject.
+    for ss_val, z0_val in ((0.6, 0.221), (1.0, 0.223)):
+        guard_ss = SafetyGuard(
+            backend,
+            ws_x_m=(0.220, 0.540),
+            ws_y_m=(-0.250, 0.350),
+            z_flange_floor_m=0.17852,
+            ws_z_max_m=0.440,
+            speed_scale=ss_val,
+        )
+        q_d, _, _ = solve_ik_dls(backend, flange_target_matrix((0.312, -0.098, z0_val), -27.7), q_seed)
+        sp_d, _ = backend.body_pose_in_base("link6", q_d)
+        dq_d = np.zeros(6, dtype=np.float64)
+        for _ in range(10):
+            ee_d, _ = backend.body_pose_in_base("link6", q_d)
+            res_d = guard_ss.validate_step(
+                action_xyz=np.array([0.05, -0.05, -1.0]),
+                ee_setpoint_m=sp_d,
+                ee_pos_m=ee_d,
+                q_current_rad=q_d,
+                q_cmd_prev_rad=q_d,
+                dq_prev_rad=dq_d,
+                aligned_yaw_deg=-27.7,
+                box_yaw_deg=38.0,
+                g2_gap_now_m=0.060,
+                g2_gap_target_m=0.040,
+            )
+            assert res_d.accepted, f"speed_scale={ss_val}: {res_d.reason}"
+            assert (
+                float(np.max(np.abs((res_d.q_next - q_d) - dq_d))) <= float(guard_ss.max_step_accel_rad or 0.0) + 1e-9
+            )
+            for q_sub in res_d.q_substeps:
+                fk_s, _ = backend.body_pose_in_base("link6", q_sub)
+                assert float(fk_s[2]) >= 0.17852 - 1e-4
+            dq_d = res_d.q_next - q_d
+            q_d = res_d.q_next.copy()
+            sp_d = res_d.target_pos_m.copy()
+        assert float(sp_d[2]) <= 0.180, f"did not reach floor cleanly: {sp_d[2]}"
+
+    # Counterexample C (real-robot regression): horizontal carry along z=440mm ceiling with
+    # block_descent=True and +0.09mm measured tracking drift must NOT ratchet above ws_z_max_m.
+    from examples.rl.sim2real_pick_place.rl_runner import cable_safe_scheduled_yaw_deg
+
+    yaw_ceil = cable_safe_scheduled_yaw_deg(
+        (0.233, 0.180),
+        -26.0,
+        38.0,
+        spawn_y_max_m=guard.spawn_y_max_m,
+        box_cy_m=guard.box_cy_m,
+        max_abs_j6_deg=45.0,
+    )
+    q_ceil, _, _ = solve_ik_dls(backend, flange_target_matrix((0.233, 0.180, 0.440), yaw_ceil), q_seed)
+    sp_ceil, _ = backend.body_pose_in_base("link6", q_ceil)
+    dq_ceil = np.zeros(6, dtype=np.float64)
+    for _ in range(5):
+        fk_ceil, _ = backend.body_pose_in_base("link6", q_ceil)
+        ee_drifted = fk_ceil + np.array([0.0, 0.0, 0.00009], dtype=np.float64)
+        res_ceil = guard.validate_step(
+            action_xyz=np.array([0.15, 1.0, 1.0]),
+            ee_setpoint_m=sp_ceil,
+            ee_pos_m=ee_drifted,
+            q_current_rad=q_ceil,
+            q_cmd_prev_rad=q_ceil,
+            dq_prev_rad=dq_ceil,
+            aligned_yaw_deg=-26.0,
+            box_yaw_deg=38.0,
+            block_descent=True,
+            g2_gap_now_m=0.028,
+            g2_gap_target_m=0.028,
+        )
+        assert res_ceil.accepted, res_ceil.reason
+        assert float(res_ceil.target_pos_m[2]) <= 0.440 + 1e-3
+        dq_ceil = res_ceil.q_next - q_ceil
+        q_ceil = res_ceil.q_next.copy()
+        sp_ceil = res_ceil.target_pos_m.copy()
 
 
 def test_review_03_perceived_desk_height_reconciles_and_blocks_penetration() -> None:

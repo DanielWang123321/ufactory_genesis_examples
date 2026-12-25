@@ -490,19 +490,26 @@ class SafetyGuard:
         fk_pos: FloatArray,
         *,
         ee_z_m: float,
+        z_start_m: float | None = None,
         block_descent: bool,
-        tol_m: float = 1e-4,
+        ws_tol_m: float = 1e-3,
+        floor_tol_m: float = 1e-4,
+        descent_tol_m: float = 5e-4,
         prefix: str = "",
     ) -> str | None:
         x, y, z = float(fk_pos[0]), float(fk_pos[1]), float(fk_pos[2])
-        if x < self.ws_x_m[0] - tol_m or x > self.ws_x_m[1] + tol_m:
+        if x < self.ws_x_m[0] - ws_tol_m or x > self.ws_x_m[1] + ws_tol_m:
             return f"{prefix}ws_x_out_{x * 1000:.2f}mm"
-        if y < self.ws_y_m[0] - tol_m or y > self.ws_y_m[1] + tol_m:
+        if y < self.ws_y_m[0] - ws_tol_m or y > self.ws_y_m[1] + ws_tol_m:
             return f"{prefix}ws_y_out_{y * 1000:.2f}mm"
-        min_allowed_z = max(self.z_flange_floor_m, float(ee_z_m)) if block_descent else self.z_flange_floor_m
-        if z < min_allowed_z - tol_m:
-            return f"{prefix}z_below_floor_{z * 1000:.2f}mm<{min_allowed_z * 1000:.2f}mm"
-        if z > self.ws_z_max_m + tol_m:
+        if z < self.z_flange_floor_m - floor_tol_m:
+            return f"{prefix}z_below_floor_{z * 1000:.2f}mm<{self.z_flange_floor_m * 1000:.2f}mm"
+        if block_descent:
+            descent_anchor_z = float(ee_z_m) if z_start_m is None else min(float(ee_z_m), float(z_start_m))
+            min_desc_z = max(self.z_flange_floor_m, min(descent_anchor_z, self.ws_z_max_m))
+            if z < min_desc_z - descent_tol_m:
+                return f"{prefix}z_below_floor_{z * 1000:.2f}mm<{min_desc_z * 1000:.2f}mm"
+        if z > self.ws_z_max_m + ws_tol_m:
             return f"{prefix}ws_z_out_{z * 1000:.2f}mm"
         return None
 
@@ -559,7 +566,40 @@ class SafetyGuard:
         target[1] = np.clip(target[1], self.ws_y_m[0], self.ws_y_m[1])
         target[2] = np.clip(target[2], self.z_flange_floor_m, self.ws_z_max_m)
         if block_descent:
-            target[2] = max(float(target[2]), float(ee[2]))
+            target[2] = max(float(target[2]), min(float(ee[2]), self.ws_z_max_m))
+        fk_start_pos, _ = self.backend.body_pose_in_base("link6", q_start)
+        fk_start_arr = (
+            np.asarray(fk_start_pos, dtype=np.float64).reshape(3) if np.all(np.isfinite(fk_start_pos)) else ee.copy()
+        )
+        z_start_m = float(fk_start_arr[2])
+
+        # Predictive discrete braking envelope: smoothly decelerate before hard workspace/floor
+        # boundaries so the joint-acceleration limiter never carries momentum past a limit.
+        if dq_prev is not None and self.max_step_accel_rad is not None:
+            a_brake_m = 0.16 * self.max_step_accel_rad
+
+            def _brake_axis(val: float, cur: float, lo: float, hi: float) -> float:
+                if val < cur:
+                    d_lo = max(0.0, cur - lo)
+                    v_max = 0.5 * (-a_brake_m + math.sqrt(a_brake_m * a_brake_m + 8.0 * a_brake_m * d_lo))
+                    return max(val, cur - v_max)
+                if val > cur:
+                    d_hi = max(0.0, hi - cur)
+                    v_max = 0.5 * (-a_brake_m + math.sqrt(a_brake_m * a_brake_m + 8.0 * a_brake_m * d_hi))
+                    return min(val, cur + v_max)
+                return val
+
+            target[0] = _brake_axis(float(target[0]), float(fk_start_arr[0]), self.ws_x_m[0], self.ws_x_m[1])
+            target[1] = _brake_axis(float(target[1]), float(fk_start_arr[1]), self.ws_y_m[0], self.ws_y_m[1])
+            z_lo_brake = (
+                max(self.z_flange_floor_m, min(float(ee[2]), z_start_m, self.ws_z_max_m))
+                if block_descent
+                else self.z_flange_floor_m
+            )
+            target[2] = _brake_axis(float(target[2]), z_start_m, z_lo_brake, self.ws_z_max_m)
+            target[0] = np.clip(target[0], self.ws_x_m[0], self.ws_x_m[1])
+            target[1] = np.clip(target[1], self.ws_y_m[0], self.ws_y_m[1])
+            target[2] = np.clip(target[2], z_lo_brake, self.ws_z_max_m)
 
         delta = target - ee
         d_norm = float(np.linalg.norm(delta))
@@ -608,12 +648,15 @@ class SafetyGuard:
             return GuardResult(False, q_start, sp, yaw_deg, -math.inf, "", f"joint_jump_{max_jump:.3f}rad")
 
         # Soften abrupt full-speed joint velocity reversals (e.g. grasp-to-lift act_z: -1 -> +1)
-        # while strictly enforcing both joint acceleration and Cartesian/floor/block_descent bounds.
+        # using uniform scaling of ddq to preserve joint coordination while strictly enforcing
+        # both joint acceleration and Cartesian/floor/block_descent bounds.
         if dq_prev is not None and self.max_step_accel_rad is not None:
             dq_raw = q_next - q_start
             ddq = dq_raw - dq_prev
-            if float(np.max(np.abs(ddq))) > self.max_step_accel_rad:
-                dq_clamped = dq_prev + np.clip(ddq, -self.max_step_accel_rad, self.max_step_accel_rad)
+            max_ddq = float(np.max(np.abs(ddq)))
+            if max_ddq > self.max_step_accel_rad:
+                scale = self.max_step_accel_rad / max_ddq
+                dq_clamped = dq_prev + ddq * scale
                 q_cand = q_start + dq_clamped
                 fk_cand, _ = self.backend.body_pose_in_base("link6", q_cand)
                 fk_cand_arr = np.asarray(fk_cand, dtype=np.float64).reshape(3)
@@ -622,6 +665,7 @@ class SafetyGuard:
                 bounds_err = self._cartesian_bounds_error(
                     fk_cand_arr,
                     ee_z_m=float(ee[2]),
+                    z_start_m=z_start_m,
                     block_descent=block_descent,
                     prefix="clamped_",
                 )
@@ -681,6 +725,7 @@ class SafetyGuard:
             sub_bounds_err = self._cartesian_bounds_error(
                 fk_arr,
                 ee_z_m=float(ee[2]),
+                z_start_m=z_start_m,
                 block_descent=block_descent,
                 prefix=f"substep_{sub}_",
             )

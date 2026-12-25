@@ -1,6 +1,6 @@
 # ufactory_genesis_examples
 
-![Python](https://img.shields.io/badge/python-3.12%20%7C%203.13%20%7C%203.14-blue) ![License](https://img.shields.io/badge/license-MIT-green) ![Version](https://img.shields.io/badge/version-0.0.1.dev0-orange) ![CI](https://github.com/DanielWang123321/ufactory_genesis_examples/actions/workflows/ci.yml/badge.svg)
+![Python](https://img.shields.io/badge/python-3.12%20%7C%203.13%20%7C%203.14-blue) ![License](https://img.shields.io/badge/license-MIT-green) ![Version](https://img.shields.io/badge/version-0.1.0-blue) ![CI](https://github.com/DanielWang123321/ufactory_genesis_examples/actions/workflows/ci.yml/badge.svg)
 
 Task-level reinforcement learning, Sim2Real, and manipulation examples built on [`ufactory-genesis`](https://github.com/xArm-Developer/ufactory_genesis).
 
@@ -14,10 +14,7 @@ Pre-install `torch>=2.8` matching your platform (Python 3.14 requires `>=2.9`; A
 # 1. Pre-install PyTorch >= 2.8 matching your platform
 pip install "torch>=2.8"
 
-# 2. Pre-0.4.1 release: install companion ufactory-genesis >=0.4.1.dev0 source
-pip install "git+https://github.com/DanielWang123321/ufactory_genesis.git@6725c68"
-
-# 3. Install editable package with RL extras (uses rsl-rl-lib>=5.5.0,<7)
+# 2. Install editable package with RL extras (pulls ufactory-genesis>=0.4.1 from PyPI and rsl-rl-lib>=5.5.0,<7)
 pip install -e ".[rl]"
 
 # Optional: real-robot control and RealSense D435 capture
@@ -27,7 +24,7 @@ pip install -e ".[rl,real]"
 pip install -e ".[rl,dev]"
 ```
 
-- **Prerequisite (`ufactory-genesis>=0.4.1.dev0`)**: before `0.4.1` is published on PyPI, install the companion `0.4.1.dev0` development build first (either via the `git+https://github.com/DanielWang123321/ufactory_genesis.git@6725c68` command above or a local checkout `pip install -e ../ufactory_genesis`). Full-scale training recommends Linux + NVIDIA GPU; simulation RL examples (`Reach`, `Pick & Place`) also support explicit `--backend cpu`.
+- **Prerequisite (`ufactory-genesis>=0.4.1`)**: installed automatically from [PyPI](https://pypi.org/project/ufactory-genesis/) (or from a local source checkout via `pip install -e ../ufactory_genesis`). Full-scale training recommends Linux + NVIDIA GPU; simulation RL examples (`Reach`, `Pick & Place`) also support explicit `--backend cpu`.
 - **Why `rsl-rl-lib>=5.5.0,<7`**: `5.5.0+` drops the hard `torchvision` dependency (reducing version conflicts with pre-installed `torch`), both `5.5.x` and `6.x` are validated (including strict loading of 5.x checkpoints on `6.1.0`), and `<7` guards against future major breaking changes.
 - **No large artifacts in Git**: checkpoints (`.pt`, `.zip`), videos (`.mp4`), captures (`.npz`), and logs write under `outputs/` (gitignored).
 

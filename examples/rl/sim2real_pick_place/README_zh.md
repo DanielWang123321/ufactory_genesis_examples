@@ -14,22 +14,22 @@
 
 ```bash
 # Stage A 确定性 D435 基线（只读 dry-run）
-python examples/rl/sim2real_pick_place/deterministic_pick_place.py --ip <ROBOT_IP> --expected-sn <ROBOT_SN> --mode dry-run
+python -m examples.rl.sim2real_pick_place.deterministic_pick_place --ip <ROBOT_IP> --expected-sn <ROBOT_SN> --mode dry-run
 
 # RL 训练（产物写入 outputs/rl/）
-python examples/rl/sim2real_pick_place/rl/train.py --num-envs 256 --max-iterations 1500 --seed 1 --dr
+python -m examples.rl.sim2real_pick_place.rl.train --num-envs 256 --max-iterations 1500 --seed 1 --dr
 
 # 仅 Actor 盲测评估
-python examples/rl/sim2real_pick_place/rl/evaluate.py --checkpoint outputs/rl/<run>/model_1200.pt --episodes 256 --num-envs 256 --dr
+python -m examples.rl.sim2real_pick_place.rl.evaluate --checkpoint outputs/rl/<run>/model_1200.pt --episodes 256 --num-envs 256 --dr
 
 # 运动学 / G2 卫生性 / MuJoCo 安全审计
-python examples/rl/sim2real_pick_place/rl/audit_policy.py --checkpoint outputs/rl/<run>/model_1200.pt
+python -m examples.rl.sim2real_pick_place.rl.audit_policy --checkpoint outputs/rl/<run>/model_1200.pt
 
 # 分级真机执行器（只读 dry-run -> air-test -> live；如有实机标定文件可传入 --kinematics-yaml）
-python examples/rl/sim2real_pick_place/rl_runner.py --checkpoint outputs/rl/<run>/model_1200.pt --ip <ROBOT_IP> --expected-sn <ROBOT_SN> --mode dry-run
-python examples/rl/sim2real_pick_place/rl_runner.py --checkpoint outputs/rl/<run>/model_1200.pt --ip <ROBOT_IP> --expected-sn <ROBOT_SN> --mode air-test --confirm-motion
-python examples/rl/sim2real_pick_place/rl_runner.py --checkpoint outputs/rl/<run>/model_1200.pt --ip <ROBOT_IP> --expected-sn <ROBOT_SN> --mode live --confirm-motion --speed-scale 0.6 --trials 20
+python -m examples.rl.sim2real_pick_place.rl_runner --checkpoint outputs/rl/<run>/model_1200.pt --ip <ROBOT_IP> --expected-sn <ROBOT_SN> --mode dry-run
+python -m examples.rl.sim2real_pick_place.rl_runner --checkpoint outputs/rl/<run>/model_1200.pt --ip <ROBOT_IP> --expected-sn <ROBOT_SN> --mode air-test --confirm-motion
+python -m examples.rl.sim2real_pick_place.rl_runner --checkpoint outputs/rl/<run>/model_1200.pt --ip <ROBOT_IP> --expected-sn <ROBOT_SN> --mode live --confirm-motion --speed-scale 0.6 --trials 20
 
 # Genesis 1.7.0 闭环物理仿真对比
-python examples/rl/sim2real_pick_place/viz/genesis_closed_loop.py --viewer
+python -m examples.rl.sim2real_pick_place.viz.genesis_closed_loop --viewer
 ```

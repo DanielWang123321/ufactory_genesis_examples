@@ -6,9 +6,9 @@ Thank you for contributing to `ufactory_genesis_examples`.
 
 ```bash
 pip install "torch>=2.8"
-# Pre-release pairing: install the matching ufactory-genesis dev checkout first
-pip install -e ../ufactory_genesis
 pip install -e ".[rl,dev]"
+# Optional: for local co-development against a sibling ufactory_genesis checkout:
+# pip install -e ../ufactory_genesis
 ```
 
 ## Project Structure

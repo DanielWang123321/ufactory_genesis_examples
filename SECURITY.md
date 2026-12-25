@@ -2,7 +2,7 @@
 
 ## Supported version
 
-Only the current `0.0.1.dev0` development line receives security fixes. This repository contains Alpha robotics examples and is not safety-certified.
+Only the current `0.1.0` release receives security fixes. This repository contains Alpha robotics examples and is not safety-certified.
 
 ## Reporting
 

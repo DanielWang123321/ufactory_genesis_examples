@@ -1,6 +1,6 @@
 # ufactory_genesis_examples
 
-![Python](https://img.shields.io/badge/python-3.12%20%7C%203.13%20%7C%203.14-blue) ![License](https://img.shields.io/badge/license-MIT-green) ![Version](https://img.shields.io/badge/version-0.0.1.dev0-orange) ![CI](https://github.com/DanielWang123321/ufactory_genesis_examples/actions/workflows/ci.yml/badge.svg)
+![Python](https://img.shields.io/badge/python-3.12%20%7C%203.13%20%7C%203.14-blue) ![License](https://img.shields.io/badge/license-MIT-green) ![Version](https://img.shields.io/badge/version-0.1.0-blue) ![CI](https://github.com/DanielWang123321/ufactory_genesis_examples/actions/workflows/ci.yml/badge.svg)
 
 基于 [`ufactory-genesis`](https://github.com/xArm-Developer/ufactory_genesis) 的任务级强化学习（RL）、Sim2Real 与操作示例仓库。
 
@@ -14,10 +14,7 @@
 # 1. Pre-install PyTorch >= 2.8 matching your platform
 pip install "torch>=2.8"
 
-# 2. Pre-0.4.1 release: install companion ufactory-genesis >=0.4.1.dev0 source
-pip install "git+https://github.com/DanielWang123321/ufactory_genesis.git@6725c68"
-
-# 3. Install editable package with RL extras (uses rsl-rl-lib>=5.5.0,<7)
+# 2. Install editable package with RL extras (pulls ufactory-genesis>=0.4.1 from PyPI and rsl-rl-lib>=5.5.0,<7)
 pip install -e ".[rl]"
 
 # Optional: real-robot control and RealSense D435 capture
@@ -27,7 +24,7 @@ pip install -e ".[rl,real]"
 pip install -e ".[rl,dev]"
 ```
 
-- **前置依赖（`ufactory-genesis>=0.4.1.dev0`）**：在 `0.4.1` 正式发布至 PyPI 前，请先安装配套的 `0.4.1.dev0` 开发版本（可直接运行上方 `git+https://github.com/DanielWang123321/ufactory_genesis.git@6725c68`，或从本地源码仓库 `pip install -e ../ufactory_genesis`）。完整规模训练推荐 Linux + NVIDIA GPU；仿真 RL 示例（`Reach`、`Pick & Place`）亦支持显式传入 `--backend cpu`。
+- **前置依赖（`ufactory-genesis>=0.4.1`）**：执行上方安装命令时会自动从 [PyPI](https://pypi.org/project/ufactory-genesis/) 安装（本地联调时亦可从源码仓执行 `pip install -e ../ufactory_genesis`）。完整规模训练推荐 Linux + NVIDIA GPU；仿真 RL 示例（`Reach`、`Pick & Place`）亦支持显式传入 `--backend cpu`。
 - **为何使用 `rsl-rl-lib>=5.5.0,<7`**：`5.5.0+` 移除了 `torchvision` 硬依赖（减少对预装 `torch` 的版本冲突），已双版本验证 `5.5.x` 与 `6.x`（含 `6.1.0` 严格加载 5.x 检查点），上界 `<7` 用于隔离未来未验证的大版本变更。
 - **不在 Git 中提交大体积产物**：检查点（`.pt`、`.zip`）、视频（`.mp4`）、采集包（`.npz`）与日志默认写入被忽略的 `outputs/`。
 

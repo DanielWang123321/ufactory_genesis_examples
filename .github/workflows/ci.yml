@@ -45,14 +45,9 @@ jobs:
             libgl1-mesa-dri \
             libglu1-mesa
       - name: Install dependencies
-        env:
-          # Pre-0.4.1 release: install companion ufactory-genesis 0.4.1.dev0 source
-          # (switch back to PyPI / upstream once 0.4.1 is merged and released).
-          UFACTORY_GENESIS_SOURCE: git+https://github.com/DanielWang123321/ufactory_genesis.git@6725c680f05f845493814c195b24a9d1ff847743
         run: |
           python -m pip install --upgrade pip
           python -m pip install "torch>=2.8" --index-url https://download.pytorch.org/whl/cpu
-          python -m pip install "${UFACTORY_GENESIS_SOURCE}"
           python -m pip install -e ".[rl,dev]"
       - name: CPU contract and docs tests
         run: pytest tests/ -m "not gpu and not slow and not integration and not display and not hardware" -q

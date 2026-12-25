@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ufactory-genesis-examples"
-version = "0.0.1.dev0"
+version = "0.1.0"
 description = "Task-level RL, Sim2Real, and manipulation examples built on ufactory-genesis"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -20,7 +20,7 @@ keywords = ["ufactory", "xarm", "genesis", "reinforcement-learning", "sim2real",
 dependencies = [
     # Pre-install torch>=2.8 matching your platform before installing ufactory-genesis-examples
     # (Python 3.14 requires >=2.9; Apple Metal requires >=2.12).
-    "ufactory-genesis>=0.4.1.dev0",
+    "ufactory-genesis>=0.4.1",
     "numpy>=1.26",
     "pyyaml>=6.0",
 ]
