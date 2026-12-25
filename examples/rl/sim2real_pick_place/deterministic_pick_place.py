@@ -962,7 +962,9 @@ def run(args: argparse.Namespace) -> None:
                     )
                     _save_frame(run_dir / f"trial_{trial_idx:02d}_post.npz", post_rgb, post_depth, post_det)
                     if not post_det.valid or post_det.cube_center_base_m is None:
-                        if post_det.reason in EMPTY_SPAWN_REASONS:
+                        if post_det.reason in EMPTY_SPAWN_REASONS and (
+                            post_det.rgb_rect is None or post_det.desk_point_count >= 200
+                        ):
                             cleared_post, post_clear_reason = True, "empty"
                         else:
                             cleared_post, post_clear_reason = False, f"indeterminate:{post_det.reason}"

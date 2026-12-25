@@ -32,6 +32,7 @@ from examples.rl.sim2real_pick_place.box_geometry import (
     BoxTaskSpec,
     build_collision_backend,
     compose_calibrated_urdf,
+    sample_g2_clearance_gaps_m,
 )
 from examples.rl.sim2real_pick_place.rl.checkpoint import validate_and_load_sim2real_checkpoint
 from examples.rl.sim2real_pick_place.rl.env import DEFAULT_RECIPE_PATH, Sim2RealBoxPickPlaceEnv
@@ -164,15 +165,8 @@ def _audit_mujoco_trajectories(
                 raw_gaps.append(float(gaps[i].reshape(-1)[0]))
             if cmds is not None:
                 raw_gaps.append(float(cmds[i].reshape(-1)[0]))
-            if raw_gaps:
-                min_g, max_g = min(raw_gaps), max(raw_gaps)
-                if min_g < 0.030 < max_g:
-                    raw_gaps.append(0.030)
-                unique_gaps: list[float] = []
-                for g_val in raw_gaps:
-                    clamped = max(0.0, min(0.084, g_val))
-                    if all(abs(clamped - prev) > 1e-4 for prev in unique_gaps):
-                        unique_gaps.append(clamped)
+            unique_gaps = sample_g2_clearance_gaps_m(*raw_gaps)
+            if unique_gaps:
                 step_results = [
                     backend.check(
                         np.asarray(qs[i], dtype=np.float64),

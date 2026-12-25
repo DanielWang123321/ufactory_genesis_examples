@@ -152,7 +152,7 @@ def _fit_desk_plane(
     t_base_cam: FloatArray,
     red_mask: NDArray[np.bool_],
     cfg: CubePerceptionConfig,
-) -> tuple[float, float, int]:
+) -> tuple[float, float, int, bool]:
     """Fit the green ESD mat plane in base frame via deterministic RANSAC + SVD."""
     hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
     gmask = cv2.inRange(
@@ -168,7 +168,7 @@ def _fit_desk_plane(
     valid[-exclude_px:, :] = False
     ys, xs = np.where(valid)
     if xs.size < cfg.min_desk_pixels:
-        return cfg.desk_z_prior_m, 0.0, int(xs.size)
+        return cfg.desk_z_prior_m, 0.0, int(xs.size), False
 
     # Subsample deterministically for fast (<1 ms) robust plane fitting
     stride = max(1, int(math.sqrt(xs.size / 4000.0)))
@@ -181,7 +181,7 @@ def _fit_desk_plane(
     if int(near_prior.sum()) >= 200:
         pts_base = pts_base[near_prior]
     if pts_base.shape[0] < 200:
-        return float(np.median(pts_base[:, 2])), 0.0, int(pts_base.shape[0])
+        return float(np.median(pts_base[:, 2])), 0.0, int(pts_base.shape[0]), False
 
     rng = np.random.default_rng(0)
     best_inliers: NDArray[np.bool_] | None = None
@@ -211,7 +211,42 @@ def _fit_desk_plane(
         normal = -normal
     tilt_deg = float(math.degrees(math.acos(np.clip(normal[2], -1.0, 1.0))))
     z_desk = float(np.median(pts_fit[:, 2]))
-    return z_desk, tilt_deg, int(pts_fit.shape[0])
+    return z_desk, tilt_deg, int(pts_fit.shape[0]), True
+
+
+def _empty_observation_failure_reason(
+    rgb: NDArray[np.uint8],
+    depth_m: NDArray[np.float32],
+    intr: CameraIntrinsics,
+    t_base_cam: FloatArray,
+    desk_n: int,
+    desk_fitted: bool,
+    cfg: CubePerceptionConfig,
+) -> str | None:
+    """Return a non-empty reason when frame quality is insufficient to certify an empty spawn zone."""
+    if float(np.mean(rgb)) < 5.0:
+        return "insufficient rgb exposure"
+    valid_depth = np.isfinite(depth_m) & (depth_m > cfg.min_depth_m) & (depth_m < cfg.max_depth_m)
+    valid_depth_n = int(np.count_nonzero(valid_depth))
+    if valid_depth_n < cfg.min_desk_pixels:
+        return f"insufficient valid depth coverage: {valid_depth_n}"
+    if not desk_fitted or desk_n < 200:
+        return f"insufficient desk plane support: {desk_n}"
+    if cfg.spawn_x_range_m is not None and cfg.spawn_y_range_m is not None:
+        ys, xs = np.where(valid_depth)
+        stride = max(1, int(math.sqrt(xs.size / 4000.0)))
+        uv = np.column_stack([xs[::stride], ys[::stride]]).astype(np.float64)
+        z = depth_m[ys[::stride], xs[::stride]].astype(np.float64)
+        pts_base = deproject_pixels(uv, z, intr) @ t_base_cam[:3, :3].T + t_base_cam[:3, 3]
+        in_roi = (
+            (pts_base[:, 0] >= cfg.spawn_x_range_m[0])
+            & (pts_base[:, 0] <= cfg.spawn_x_range_m[1])
+            & (pts_base[:, 1] >= cfg.spawn_y_range_m[0])
+            & (pts_base[:, 1] <= cfg.spawn_y_range_m[1])
+        )
+        if int(np.count_nonzero(in_roi)) < 50:
+            return f"spawn ROI not observable: {int(np.count_nonzero(in_roi))} pts"
+    return None
 
 
 def _canonical_maps_key(intr: CameraIntrinsics) -> tuple[int, int, float, float, float, float, str, tuple[float, ...]]:
@@ -271,7 +306,9 @@ class TabletopCubePerceptor:
         scale_area = (intr_use.width * intr_use.height) / (848.0 * 480.0)
         min_area = int(round(self.cfg.min_cube_pixels_at_480 * scale_area))
         union_mask, candidates = _segment_red_candidates(rgb_use, self.cfg, min_area)
-        z_desk, tilt_deg, desk_n = _fit_desk_plane(rgb_use, depth_use, intr_use, t_base_cam, union_mask, self.cfg)
+        z_desk, tilt_deg, desk_n, desk_fitted = _fit_desk_plane(
+            rgb_use, depth_use, intr_use, t_base_cam, union_mask, self.cfg
+        )
         if tilt_deg > self.cfg.max_desk_tilt_deg:
             return CubeDetection(
                 valid=False,
@@ -284,9 +321,12 @@ class TabletopCubePerceptor:
                 mask_rect=union_mask,
             )
         if not candidates:
+            obs_err = _empty_observation_failure_reason(
+                rgb_use, depth_use, intr_use, t_base_cam, desk_n, desk_fitted, self.cfg
+            )
             return CubeDetection(
                 valid=False,
-                reason="no red cube candidate found",
+                reason=obs_err if obs_err is not None else "no red cube candidate found",
                 z_desk_m=z_desk,
                 desk_tilt_deg=tilt_deg,
                 desk_point_count=desk_n,
@@ -452,9 +492,12 @@ class TabletopCubePerceptor:
             )
 
         if outside_roi_count == len(candidates):
+            obs_err = _empty_observation_failure_reason(
+                rgb_use, depth_use, intr_use, t_base_cam, desk_n, desk_fitted, self.cfg
+            )
             return CubeDetection(
                 valid=False,
-                reason="no red cube in spawn ROI",
+                reason=obs_err if obs_err is not None else "no red cube in spawn ROI",
                 z_desk_m=z_desk,
                 desk_tilt_deg=tilt_deg,
                 mask_area_px=candidates[0][1],

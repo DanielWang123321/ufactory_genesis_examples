@@ -698,6 +698,8 @@ def test_rl_runner_hardware_fault_halts_without_reenable_open_or_retreat(
                 cube_height_m=0.030,
                 cube_yaw_deg=0.0,
                 z_desk_m=-0.00625,
+                desk_tilt_deg=0.0,
+                desk_point_count=1000,
             ),
             np.zeros((2, 2, 3), dtype=np.uint8),
             np.zeros((2, 2), dtype=np.float32),
@@ -999,6 +1001,8 @@ def test_rl_runner_safety_and_exit_behaviors(tmp_path: Path, monkeypatch, scenar
                 cube_height_m=0.030,
                 cube_yaw_deg=0.0,
                 z_desk_m=-0.00625,
+                desk_tilt_deg=0.0,
+                desk_point_count=1000,
             ),
             np.zeros((2, 2, 3), dtype=np.uint8),
             np.zeros((2, 2), dtype=np.float32),
@@ -1355,6 +1359,8 @@ def test_rl_runner_grasp_and_release_evidence_reject_stall_and_outside_open(tmp_
                 cube_height_m=0.030,
                 cube_yaw_deg=0.0,
                 z_desk_m=-0.00625,
+                desk_tilt_deg=0.0,
+                desk_point_count=1000,
             ),
             np.zeros((2, 2, 3), dtype=np.uint8),
             np.zeros((2, 2), dtype=np.float32),
@@ -1649,6 +1655,8 @@ def test_p1_3_timeout_holding_halts_without_opening_or_retreating(
         cube_height_m=0.030,
         cube_yaw_deg=0.0,
         z_desk_m=-0.00625,
+        desk_tilt_deg=0.0,
+        desk_point_count=1000,
     )
     monkeypatch.setattr(
         runner_mod,
@@ -1709,7 +1717,10 @@ def test_p1_3_timeout_holding_halts_without_opening_or_retreating(
         assert len(summary["trials"]) == 2
 
 
-@pytest.mark.parametrize("scenario", ["empty_claw_flyover", "below_rim_release", "valid_in_box_release"])
+@pytest.mark.parametrize(
+    "scenario",
+    ["empty_claw_flyover", "below_rim_release", "empty_closed_outside_box", "valid_in_box_release"],
+)
 def test_p1_4_release_requires_in_box_transition_above_rim(
     monkeypatch,
     tmp_path: Path,
@@ -1761,6 +1772,22 @@ def test_p1_4_release_requires_in_box_transition_above_rim(
             ((0.30, 0.25, z_below_rim_flange), 45, 1),
             ((0.30, 0.25, z_below_rim_flange), 60, 0),
             ((0.30, 0.25, z_below_rim_flange), 84, 0),
+        ]
+    elif scenario == "empty_closed_outside_box":
+        # Review #05: caught at Y=160 mm gap 28 mm, then empty-closed outside box down to 15 mm,
+        # enters box at Y=220 mm empty-closed and opens to 55 mm -> must NOT count as released.
+        traj = [
+            ((0.30, 0.16, 0.42), 28, 2),
+            ((0.30, 0.16, 0.42), 24, 0),
+            ((0.30, 0.16, 0.42), 20, 0),
+            ((0.30, 0.16, 0.42), 16, 0),
+            ((0.30, 0.16, 0.42), 15, 0),
+            ((0.30, 0.16, 0.42), 15, 0),
+            ((0.30, 0.22, 0.42), 15, 0),
+            ((0.30, 0.22, 0.42), 28, 1),
+            ((0.30, 0.22, 0.42), 35, 1),
+            ((0.30, 0.22, 0.42), 45, 1),
+            ((0.30, 0.22, 0.42), 55, 0),
         ]
     else:
         # Carried into box above rim, opened past 40 mm in box, finished opening to 58 mm while retreating.
@@ -1881,6 +1908,8 @@ def test_p1_4_release_requires_in_box_transition_above_rim(
         cube_height_m=0.030,
         cube_yaw_deg=0.0,
         z_desk_m=-0.00625,
+        desk_tilt_deg=0.0,
+        desk_point_count=1000,
     )
     det_post_empty = CubeDetection(valid=False, reason=next(iter(runner_mod.EMPTY_SPAWN_REASONS)))
     monkeypatch.setattr(
@@ -2005,6 +2034,8 @@ def test_p1_6_nan_ik_residual_rejected_before_motion(monkeypatch, tmp_path: Path
         cube_height_m=0.030,
         cube_yaw_deg=0.0,
         z_desk_m=-0.00625,
+        desk_tilt_deg=0.0,
+        desk_point_count=1000,
     )
     if fail_at == "scan":
         monkeypatch.setattr(det_mod, "solve_ik_dls", lambda *a, **kw: (q_scan.copy(), float("nan"), 0.0))
@@ -2471,3 +2502,449 @@ def test_safety_guard_broadphase_q_cmd_prev_continuity_and_accel_clamp() -> None
     assert float(np.max(np.abs(dq_rev - dq_fast_down))) <= guard.max_step_accel_rad + 1e-9
     fk_rev, _ = backend.body_pose_in_base("link6", res_rev.q_next)
     assert np.allclose(res_rev.target_pos_m, fk_rev, atol=1e-6)
+
+
+def test_review_02_accel_clamp_and_substeps_enforce_cartesian_floor_and_workspace() -> None:
+    spec = BoxTaskSpec.from_packaging_yaml()
+    urdf = compose_calibrated_urdf(DEFAULT_EXPECTED_SN)
+    backend = build_collision_backend(
+        urdf,
+        z_desk_m=-0.0061,
+        box_spec=spec,
+        include_box=True,
+        gripper_drive_rad=gripper_g2_gap_m_to_sim_drive(0.030),
+    )
+    guard = SafetyGuard(
+        backend,
+        ws_x_m=(0.220, 0.540),
+        ws_y_m=(-0.250, 0.350),
+        z_flange_floor_m=0.1782,
+        ws_z_max_m=0.440,
+        speed_scale=1.0,
+    )
+    q_seed = np.array([0.0, -0.35, -0.95, 0.0, 1.30, 0.0], dtype=np.float64)
+
+    # Counterexample A: 3 downward steps then block_descent=True with [1,0,0] must NEVER descend or exceed accel limit.
+    q, _, _ = solve_ik_dls(backend, flange_target_matrix((0.350, 0.0, 0.230), 0.0), q_seed)
+    sp, _ = backend.body_pose_in_base("link6", q)
+    dq_prev = np.zeros(6, dtype=np.float64)
+    for step_idx, (act_xyz, block_desc) in enumerate(
+        [
+            ([0.0, 0.0, -1.0], False),
+            ([0.0, 0.0, -1.0], False),
+            ([0.0, 0.0, -1.0], False),
+            ([1.0, 0.0, 0.0], True),
+        ]
+    ):
+        ee, _ = backend.body_pose_in_base("link6", q)
+        res = guard.validate_step(
+            action_xyz=np.asarray(act_xyz, dtype=np.float64),
+            ee_setpoint_m=sp,
+            ee_pos_m=ee,
+            q_current_rad=q,
+            q_cmd_prev_rad=q,
+            dq_prev_rad=dq_prev,
+            aligned_yaw_deg=0.0,
+            box_yaw_deg=45.0,
+            block_descent=block_desc,
+            g2_gap_now_m=0.030,
+            g2_gap_target_m=0.030,
+        )
+        if step_idx < 3:
+            assert res.accepted, res.reason
+            dq_prev = res.q_next - q
+            q = res.q_next.copy()
+            sp = res.target_pos_m.copy()
+        else:
+            if res.accepted:
+                assert float(res.target_pos_m[2]) >= float(ee[2]) - 1e-4
+                assert (
+                    float(np.max(np.abs((res.q_next - q) - dq_prev))) <= float(guard.max_step_accel_rad or 0.0) + 1e-9
+                )
+            else:
+                assert "z_below_floor" in res.reason
+
+    # Counterexample B: 5x [1,0,0] from X=500 mm must NEVER overshoot ws_x upper bound 540 mm.
+    q_x, _, _ = solve_ik_dls(backend, flange_target_matrix((0.500, 0.0, 0.230), 0.0), q_seed)
+    sp_x, _ = backend.body_pose_in_base("link6", q_x)
+    dq_x = np.zeros(6, dtype=np.float64)
+    rejected_ws_x = False
+    for _ in range(5):
+        ee_x, _ = backend.body_pose_in_base("link6", q_x)
+        res_x = guard.validate_step(
+            action_xyz=np.array([1.0, 0.0, 0.0]),
+            ee_setpoint_m=sp_x,
+            ee_pos_m=ee_x,
+            q_current_rad=q_x,
+            q_cmd_prev_rad=q_x,
+            dq_prev_rad=dq_x,
+            aligned_yaw_deg=0.0,
+            box_yaw_deg=45.0,
+            g2_gap_now_m=0.030,
+            g2_gap_target_m=0.030,
+        )
+        if not res_x.accepted:
+            assert "ws_x_out" in res_x.reason
+            rejected_ws_x = True
+            break
+        for q_sub in res_x.q_substeps:
+            fk_s, _ = backend.body_pose_in_base("link6", q_sub)
+            assert float(fk_s[0]) <= 0.540 + 1e-4
+        dq_x = res_x.q_next - q_x
+        q_x = res_x.q_next.copy()
+        sp_x = res_x.target_pos_m.copy()
+    assert rejected_ws_x
+
+
+def test_review_03_perceived_desk_height_reconciles_and_blocks_penetration() -> None:
+    from ufactory.cameras import CameraIntrinsics
+
+    from examples.rl.sim2real_pick_place.box_geometry import (
+        _urdf_drive_joint_z_from_link6,
+        g2_pad_heights_below_link6_m,
+    )
+    from examples.rl.sim2real_pick_place.perception import CubePerceptionConfig, TabletopCubePerceptor
+    from examples.rl.sim2real_pick_place.rl_runner import reconcile_perceived_desk_z_m, sync_desk_height
+
+    # Synthetic 848x480 downward RGB-D where real desk is at -0.1 mm (+6 mm above nominal -6.1 mm).
+    intr = CameraIntrinsics(width=848, height=480, fx=400.0, fy=400.0, cx=423.5, cy=239.5)
+    t_base_cam = np.eye(4, dtype=np.float64)
+    t_base_cam[:3, :3] = np.diag([1.0, -1.0, -1.0])
+    t_base_cam[:3, 3] = [0.350, 0.0, 0.400]
+    rgb = np.zeros((480, 848, 3), dtype=np.uint8)
+    rgb[:, :] = (30, 150, 110)
+    depth = np.full((480, 848), 0.4001, dtype=np.float32)  # desk z = 0.400 - 0.4001 = -0.0001 m (-0.1 mm)
+    rgb[224:256, 408:440] = (240, 25, 20)
+    depth[224:256, 408:440] = 0.3701  # cube top z = +29.9 mm -> height 30.0 mm
+
+    det = TabletopCubePerceptor(CubePerceptionConfig(desk_z_prior_m=-0.0061)).detect_single(
+        rgb, depth, intr, t_base_cam, rectify=False
+    )
+    assert det.valid and det.z_desk_m is not None
+    assert det.z_desk_m == pytest.approx(-0.0001, abs=5e-4)
+
+    # Deviation of +6 mm exceeds 3 mm clearance budget -> reconcile must fail closed before motion.
+    with pytest.raises(RuntimeError, match="differs from nominal"):
+        reconcile_perceived_desk_z_m(det, z_desk_nominal_m=-0.0061, min_clearance_m=0.003)
+
+    # Synchronizing backend & guard to the perceived desk height also rejects descending to 178.177 mm.
+    spec = BoxTaskSpec.from_packaging_yaml()
+    urdf = compose_calibrated_urdf(DEFAULT_EXPECTED_SN)
+    backend = build_collision_backend(
+        urdf,
+        z_desk_m=-0.0061,
+        box_spec=spec,
+        include_box=True,
+        gripper_drive_rad=gripper_g2_gap_m_to_sim_drive(0.030),
+    )
+    pad_ctr, tip_below = g2_pad_heights_below_link6_m(
+        spec.cube_size_m, drive_z_from_link6_m=_urdf_drive_joint_z_from_link6(urdf)
+    )
+    guard = SafetyGuard(
+        backend,
+        ws_x_m=(0.220, 0.540),
+        ws_y_m=(-0.250, 0.350),
+        z_flange_floor_m=-0.0061 + 0.005 + tip_below,
+        ws_z_max_m=0.440,
+    )
+    sync_desk_height(
+        backend,
+        guard,
+        spec,
+        z_desk_m=float(det.z_desk_m),
+        cube_tip_clearance_m=0.005,
+        pad_center_below_m=pad_ctr,
+        tip_below_cube_m=tip_below,
+    )
+    q_seed = np.array([0.0, -0.35, -0.95, 0.0, 1.30, 0.0], dtype=np.float64)
+    q_hi, _, _ = solve_ik_dls(backend, flange_target_matrix((0.350, 0.0, 0.198177), 0.0), q_seed)
+    q_cur, _, _ = solve_ik_dls(backend, flange_target_matrix((0.350, 0.0, 0.188177), 0.0), q_hi)
+    ee_cur, _ = backend.body_pose_in_base("link6", q_cur)
+    res_desc = guard.validate_step(
+        action_xyz=np.array([0.0, 0.0, -1.0]),
+        ee_setpoint_m=ee_cur,
+        ee_pos_m=ee_cur,
+        q_current_rad=q_cur,
+        q_cmd_prev_rad=q_cur,
+        dq_prev_rad=q_cur - q_hi,
+        aligned_yaw_deg=0.0,
+        box_yaw_deg=0.0,
+        g2_gap_now_m=0.030,
+        g2_gap_target_m=0.030,
+    )
+    # Syncing desk height raises floor by +6 mm and moves desk obstacle up by +6 mm:
+    # either the step is rejected or clamped above the raised floor with >=3 mm real clearance.
+    if res_desc.accepted:
+        assert float(res_desc.target_pos_m[2]) >= float(det.z_desk_m) + 0.005 + tip_below - 1e-4
+        assert float(res_desc.min_dist_mm) >= 3.0
+    q_old_pen, _, _ = solve_ik_dls(backend, flange_target_matrix((0.350, 0.0, 0.178177), 0.0), q_cur)
+    assert backend.check(q_old_pen, stage="desk_check").min_distance_m * 1000.0 == pytest.approx(-1.0, abs=0.1)
+
+
+def test_review_04_checked_g2_open_and_movej_reject_box_wall_hits_without_sdk_motion() -> None:
+    from examples.rl.sim2real_pick_place.rl_runner import _movej_checked, _open_g2_checked
+
+    spec = BoxTaskSpec.from_packaging_yaml()
+    urdf = compose_calibrated_urdf(DEFAULT_EXPECTED_SN)
+    backend = build_collision_backend(
+        urdf,
+        z_desk_m=-0.0061,
+        box_spec=spec,
+        include_box=True,
+        gripper_drive_rad=gripper_g2_gap_m_to_sim_drive(0.030),
+    )
+    q_seed = np.array([0.0, -0.35, -0.95, 0.0, 1.30, 0.0], dtype=np.float64)
+    q_open_hit, _, _ = solve_ik_dls(backend, flange_target_matrix((0.300, 0.150, 0.303), 0.0), q_seed)
+    q_ret_start, _, _ = solve_ik_dls(backend, flange_target_matrix((0.350, 0.265, 0.309), -10.0), q_seed)
+    q_scan, _, _ = solve_ik_dls(backend, flange_target_matrix((0.320, 0.0, 0.420), 0.0), q_seed)
+
+    class _RecordingArm:
+        def __init__(self, q: np.ndarray, g2_mm: float) -> None:
+            self._q = q.tolist()
+            self._g2_mm = g2_mm
+            self.motion_calls: list[str] = []
+
+        def get_joint_states(self, is_radian: bool = True, num: int = 3):
+            return 0, [self._q + [0.0], [0.0] * 7, [0.0] * 7]
+
+        def get_gripper_g2_position(self, *, check_baud: bool = True):
+            return 0, self._g2_mm
+
+        def set_gripper_g2_position(self, *args, **kwargs) -> int:
+            self.motion_calls.append("g2")
+            return 0
+
+        def set_servo_angle(self, *args, **kwargs) -> int:
+            self.motion_calls.append("movej")
+            return 0
+
+    # Counterexample A: opening from 55 -> 84 mm at (300, 150, 303) penetrates box wall -> reject with 0 SDK calls.
+    arm_a = _RecordingArm(q_open_hit, 55.0)
+    with pytest.raises(RuntimeError, match="failed collision preflight"):
+        _open_g2_checked(arm_a, backend, target_pos_mm=84.0, min_clearance_m=0.003, label="open_hit")
+    assert arm_a.motion_calls == []
+
+    # Counterexample B: MoveJ return at 84 mm hits box wall at step 1/25 (even though 30 mm clears) -> 0 SDK calls.
+    arm_b = _RecordingArm(q_ret_start, 84.0)
+    with pytest.raises(RuntimeError, match="failed collision preflight"):
+        _movej_checked(arm_b, backend, q_scan, min_clearance_m=0.003, label="return_hit", g2_gap_m=0.084)
+    assert arm_b.motion_calls == []
+
+
+def test_review_12_black_and_zero_depth_frames_are_indeterminate_not_empty() -> None:
+    from ufactory.cameras import CameraIntrinsics
+
+    from examples.rl.sim2real_pick_place.perception import CubePerceptionConfig, TabletopCubePerceptor
+
+    intr = CameraIntrinsics(width=848, height=480, fx=400.0, fy=400.0, cx=423.5, cy=239.5)
+    t_base_cam = np.eye(4, dtype=np.float64)
+    t_base_cam[:3, :3] = np.diag([1.0, -1.0, -1.0])
+    t_base_cam[:3, 3] = [0.350, 0.0, 0.400]
+    perceptor = TabletopCubePerceptor(CubePerceptionConfig(desk_z_prior_m=-0.0061))
+
+    # All-black RGB + all-zero depth
+    det_black = perceptor.detect_single(
+        np.zeros((480, 848, 3), dtype=np.uint8),
+        np.zeros((480, 848), dtype=np.float32),
+        intr,
+        t_base_cam,
+        rectify=False,
+    )
+    assert not det_black.valid
+    cleared, reason = is_spawn_zone_cleared((0.35, 0.0), det_black)
+    assert cleared is False and reason.startswith("indeterminate:")
+
+    # Lit green RGB + all-zero depth
+    rgb_green = np.zeros((480, 848, 3), dtype=np.uint8)
+    rgb_green[:, :] = (30, 150, 110)
+    det_zero_d = perceptor.detect_single(
+        rgb_green,
+        np.zeros((480, 848), dtype=np.float32),
+        intr,
+        t_base_cam,
+        rectify=False,
+    )
+    assert not det_zero_d.valid
+    cleared_d, reason_d = is_spawn_zone_cleared((0.35, 0.0), det_zero_d)
+    assert cleared_d is False and reason_d.startswith("indeterminate:")
+
+
+def test_review_13_servo_substeps_reschedule_without_burst_after_g2_overrun() -> None:
+    from examples.rl.sim2real_pick_place.rl_runner import _send_servo_substeps
+
+    now_s = [0.0]
+    send_times_ms: list[float] = []
+
+    def _clock() -> float:
+        return now_s[0]
+
+    def _sleep_until(deadline: float) -> None:
+        if deadline > now_s[0]:
+            now_s[0] = deadline
+
+    class _Arm:
+        def set_servo_angle_j(self, angles, is_radian: bool = True) -> int:
+            _ = (angles, is_radian)
+            send_times_ms.append(round(now_s[0] * 1000.0, 3))
+            return 0
+
+    def _slow_g2(_arm, _pos_mm: int, *, speed_mm_s: int) -> int:
+        _ = speed_mm_s
+        now_s[0] += 0.025  # 25 ms RS485 call after sub 1
+        return 0
+
+    substeps = tuple(np.zeros(6, dtype=np.float64) for _ in range(4))
+    next_t, err = _send_servo_substeps(
+        _Arm(),
+        substeps,
+        sub_dt=0.010,
+        next_tick_t=0.0,
+        g2_sent_mm=40,
+        g2_servo_speed_mm_s=100,
+        clock_fn=_clock,
+        sleep_until_fn=_sleep_until,
+        g2_sender_fn=_slow_g2,
+    )
+    assert err is None and next_t is not None
+    assert send_times_ms == [0.0, 25.0, 35.0, 45.0]
+    for a, b in zip(send_times_ms, send_times_ms[1:], strict=False):
+        assert b - a >= 10.0 - 1e-6
+
+
+def test_review_14_dry_run_matches_live_first_step_target_and_preflights_start_to_scan(tmp_path: Path) -> None:
+    from examples.rl.sim2real_pick_place.box_geometry import (
+        SCAN_FLANGE_POS_M,
+        _urdf_drive_joint_z_from_link6,
+        g2_pad_heights_below_link6_m,
+    )
+    from examples.rl.sim2real_pick_place.perception import CubeDetection
+    from examples.rl.sim2real_pick_place.rl_runner import _compute_yaw_pair_deg, _run_dry_run_check
+
+    ckpt_path = _make_verified_dummy_checkpoint(tmp_path / "ckpt")
+    actor, cfg = load_actor_only(ckpt_path, device="cpu")
+    spec = BoxTaskSpec.from_packaging_yaml()
+    urdf = compose_calibrated_urdf(DEFAULT_EXPECTED_SN)
+    backend = build_collision_backend(
+        urdf,
+        z_desk_m=-0.0061,
+        box_spec=spec,
+        include_box=True,
+        gripper_drive_rad=gripper_g2_gap_m_to_sim_drive(0.030),
+    )
+    pad_ctr, tip_below = g2_pad_heights_below_link6_m(
+        spec.cube_size_m, drive_z_from_link6_m=_urdf_drive_joint_z_from_link6(urdf)
+    )
+    z_floor = -0.0061 + 0.005 + tip_below
+    rim_z = spec.rim_z_m(-0.0061)
+    z_rel_flange = max(rim_z + spec.release_bottom_clearance_m + tip_below + 0.005, 0.385)
+    z_rel_tip = z_rel_flange - pad_ctr
+    guard = SafetyGuard(
+        backend,
+        ws_x_m=(0.220, 0.540),
+        ws_y_m=(-0.250, 0.350),
+        z_flange_floor_m=z_floor,
+        ws_z_max_m=0.440,
+        speed_scale=1.0,
+    )
+    q_seed = np.array([0.0, -0.35, -0.95, 0.0, 1.30, 0.0], dtype=np.float64)
+    # Start from a non-scan pose so start->scan is genuinely exercised.
+    q_non_scan, _, _ = solve_ik_dls(backend, flange_target_matrix((0.350, -0.080, 0.360), 0.0), q_seed)
+    det = CubeDetection(
+        valid=True,
+        reason="ok",
+        cube_center_base_m=(0.350, 0.0, 0.0089),
+        cube_top_z_m=0.0239,
+        cube_height_m=0.030,
+        cube_yaw_deg=0.0,
+        z_desk_m=-0.0061,
+        desk_tilt_deg=0.0,
+        desk_point_count=1000,
+    )
+    policy_start_pos = (0.320, 0.0, 0.380)
+    dry = _run_dry_run_check(
+        actor=actor,
+        cfg=cfg,
+        guard=guard,
+        backend=backend,
+        box_spec=spec,
+        policy_start_pos=policy_start_pos,
+        air_offset_m=0.0,
+        pad_center_below_link6_m=pad_ctr,
+        z_release_tip_m=z_rel_tip,
+        q_arm=q_non_scan,
+        g2_gap_mm=40.0,
+        g2_status=0,
+        det=det,
+        device="cpu",
+        speed_scale=1.0,
+    )
+    assert "start_to_scan_min_dist_mm" in dry and "scan_open_g2_min_dist_mm" in dry
+    assert dry["guard_accepted"] is True
+
+    # Reproduce exact live step 1 from q_scan -> q_pstart at 84 mm open gap and compare targets.
+    q_scan, _, _ = solve_ik_dls(backend, flange_target_matrix(SCAN_FLANGE_POS_M, 0.0), q_non_scan)
+    aligned_yaw, box_yaw = _compute_yaw_pair_deg((0.350, 0.0), 0.0, spec.box_center_xy_m)
+    start_yaw = cable_safe_scheduled_yaw_deg(
+        (policy_start_pos[0], policy_start_pos[1]),
+        aligned_yaw,
+        box_yaw,
+        spawn_y_max_m=guard.spawn_y_max_m,
+        box_cy_m=guard.box_cy_m,
+        max_abs_j6_deg=45.0,
+    )
+    q_pstart, _, _ = solve_ik_dls(
+        backend, flange_target_matrix(policy_start_pos, start_yaw), q_scan, max_abs_j6_deg=52.0
+    )
+    ee_pstart, _ = backend.body_pose_in_base("link6", q_pstart)
+    act = np.asarray(dry["first_action"], dtype=np.float64)
+    th = G2CommandThrottler(initial_gap_m=0.084, action_scale_gap_m=0.008)
+    live_gr = guard.validate_step(
+        action_xyz=act[:3],
+        ee_setpoint_m=ee_pstart,
+        ee_pos_m=ee_pstart,
+        q_current_rad=q_pstart,
+        q_cmd_prev_rad=q_pstart.copy(),
+        dq_prev_rad=np.zeros(6, dtype=np.float64),
+        aligned_yaw_deg=aligned_yaw,
+        box_yaw_deg=box_yaw,
+        block_descent=False,
+        g2_gap_now_m=0.084,
+        g2_gap_target_m=th.peek_target_gap_m(float(act[3])),
+    )
+    assert live_gr.accepted
+    np.testing.assert_allclose(dry["guard_target_pos_mm"], live_gr.target_pos_m * 1000.0, atol=1e-2)
+
+
+def test_review_15_audit_policy_uses_shared_18mm_peak_gap_matching_guard() -> None:
+    from examples.rl.sim2real_pick_place.box_geometry import sample_g2_clearance_gaps_m
+    from examples.rl.sim2real_pick_place.rl.audit_policy import _audit_mujoco_trajectories
+
+    assert 0.018 in sample_g2_clearance_gaps_m(0.025, 0.015)
+
+    spec = BoxTaskSpec.from_packaging_yaml()
+    urdf = compose_calibrated_urdf(DEFAULT_EXPECTED_SN)
+    backend = build_collision_backend(
+        urdf,
+        z_desk_m=-0.0061,
+        box_spec=spec,
+        include_box=True,
+        gripper_drive_rad=gripper_g2_gap_m_to_sim_drive(0.030),
+    )
+    q_seed = np.array([0.0, -0.35, -0.95, 0.0, 1.30, 0.0], dtype=np.float64)
+    q_touch, _, _ = solve_ik_dls(backend, flange_target_matrix((0.350, 0.0, 0.173496), 0.0), q_seed)
+    ee_touch, _ = backend.body_pose_in_base("link6", q_touch)
+
+    audit = _audit_mujoco_trajectories(
+        [
+            {
+                "q_arm": q_touch[None, :].astype(np.float32),
+                "ee_pos": ee_touch[None, :].astype(np.float32),
+                "g2_gap_m": np.array([[0.025]], dtype=np.float32),
+                "g2_cmd_m": np.array([[0.015]], dtype=np.float32),
+            }
+        ],
+        z_desk_m=-0.0061,
+        z_flange_floor_m=0.1782,
+    )
+    assert audit["collision_episodes"] == 1
+    assert audit["near_desk_min_dist_mm"] is not None and audit["near_desk_min_dist_mm"] < 0.0

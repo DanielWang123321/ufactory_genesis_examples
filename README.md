@@ -15,7 +15,7 @@ Pre-install `torch>=2.8` matching your platform (Python 3.14 requires `>=2.9`; A
 pip install "torch>=2.8"
 
 # 2. Pre-0.4.1 release: install companion ufactory-genesis >=0.4.1.dev0 source
-pip install "git+https://github.com/DanielWang123321/ufactory_genesis.git@db467f7"
+pip install "git+https://github.com/DanielWang123321/ufactory_genesis.git@6725c68"
 
 # 3. Install editable package with RL extras (uses rsl-rl-lib>=5.5.0,<7)
 pip install -e ".[rl]"
@@ -27,7 +27,7 @@ pip install -e ".[rl,real]"
 pip install -e ".[rl,dev]"
 ```
 
-- **Prerequisite (`ufactory-genesis>=0.4.1.dev0`)**: before `0.4.1` is published on PyPI, install the companion `0.4.1.dev0` development build first (either via the `git+https://github.com/DanielWang123321/ufactory_genesis.git@db467f7` command above or a local checkout `pip install -e ../ufactory_genesis`). Full-scale training recommends Linux + NVIDIA GPU; simulation RL examples (`Reach`, `Pick & Place`) also support explicit `--backend cpu`.
+- **Prerequisite (`ufactory-genesis>=0.4.1.dev0`)**: before `0.4.1` is published on PyPI, install the companion `0.4.1.dev0` development build first (either via the `git+https://github.com/DanielWang123321/ufactory_genesis.git@6725c68` command above or a local checkout `pip install -e ../ufactory_genesis`). Full-scale training recommends Linux + NVIDIA GPU; simulation RL examples (`Reach`, `Pick & Place`) also support explicit `--backend cpu`.
 - **Why `rsl-rl-lib>=5.5.0,<7`**: `5.5.0+` drops the hard `torchvision` dependency (reducing version conflicts with pre-installed `torch`), both `5.5.x` and `6.x` are validated (including strict loading of 5.x checkpoints on `6.1.0`), and `<7` guards against future major breaking changes.
 - **No large artifacts in Git**: checkpoints (`.pt`, `.zip`), videos (`.mp4`), captures (`.npz`), and logs write under `outputs/` (gitignored).
 

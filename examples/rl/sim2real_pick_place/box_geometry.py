@@ -22,6 +22,7 @@ from ufactory.config import discover_asset_store
 from ufactory.grippers.g2 import (
     G2_LINKAGE_GEOMETRY,
     GRIPPER_G2_SIM_OPEN_DRIVE,
+    gripper_g2_gap_m_to_sim_drive,
 )
 from ufactory.grippers.g2 import (
     G2_STATUS_CAUGHT as G2_STATUS_CAUGHT,
@@ -96,6 +97,8 @@ DEFAULT_MOVEL_ACC_MM_S2 = 2500.0
 DEFAULT_EMPTY_SPEED_MM_S = 400.0
 DEFAULT_EMPTY_ACC_MM_S2 = 4000.0
 DEFAULT_MOVEJ_SPEED_RAD_S = 0.7
+G2_OPEN_GAP_M = 0.084
+G2_MAX_REACH_GAP_M = 0.018
 G2_DEFAULT_SPEED_MM_S = 112
 # Re-exported from ufactory.grippers.g2 (G2_STATUS_STOPPED, G2_STATUS_MOVING, G2_STATUS_CAUGHT).
 
@@ -397,6 +400,94 @@ def solve_symmetric_aligned_ik(
 SegmentPreflight = CartesianPreflightResult
 
 
+def sample_g2_clearance_gaps_m(
+    *gaps_m: float | None,
+    max_reach_gap_m: float = G2_MAX_REACH_GAP_M,
+    open_gap_m: float = G2_OPEN_GAP_M,
+    dedup_tol_m: float = 1e-4,
+) -> list[float]:
+    """Return deduplicated G2 gaps covering an interval, injecting the 18 mm fingertip peak."""
+    raw: list[float] = []
+    for g_opt in gaps_m:
+        if g_opt is None:
+            continue
+        g_val = float(g_opt)
+        if not math.isfinite(g_val):
+            raise ValueError(f"non-finite g2 gap: {g_opt!r}")
+        raw.append(max(0.0, min(float(open_gap_m), g_val)))
+    if not raw:
+        return []
+    min_g, max_g = min(raw), max(raw)
+    if min_g < float(max_reach_gap_m) < max_g:
+        raw.append(float(max_reach_gap_m))
+    unique: list[float] = []
+    for g_val in raw:
+        if all(abs(g_val - prev) > float(dedup_tol_m) for prev in unique):
+            unique.append(g_val)
+    return unique
+
+
+def check_g2_gap_sweep_clearance(
+    backend: MujocoCollisionBackend,
+    q_rad: FloatArray,
+    gap_start_m: float,
+    gap_end_m: float,
+    *,
+    label: str,
+    samples: int = 11,
+    min_clearance_m: float = MIN_COLLISION_CLEARANCE_M,
+) -> CartesianPreflightResult:
+    """Fail-closed in-place G2 jaw sweep clearance check from ``gap_start_m`` to ``gap_end_m``."""
+    q = np.asarray(q_rad, dtype=np.float64).reshape(-1)
+    g0 = float(gap_start_m)
+    g1 = float(gap_end_m)
+    if q.shape != (len(JOINT_NAMES_6),) or not np.all(np.isfinite(q)):
+        raise RuntimeError(f"G2 sweep {label!r} contains non-finite joint configuration")
+    if not (math.isfinite(g0) and math.isfinite(g1)):
+        raise RuntimeError(f"G2 sweep {label!r} contains non-finite gap bounds")
+    g0 = max(0.0, min(G2_OPEN_GAP_M, g0))
+    g1 = max(0.0, min(G2_OPEN_GAP_M, g1))
+    n_samples = max(2, int(samples))
+    grid = list(np.linspace(g0, g1, n_samples, dtype=np.float64))
+    lo_g, hi_g = min(g0, g1), max(g0, g1)
+    if lo_g < G2_MAX_REACH_GAP_M < hi_g:
+        grid.append(G2_MAX_REACH_GAP_M)
+    unique_gaps: list[float] = []
+    for g_val in grid:
+        if all(abs(float(g_val) - prev) > 1e-4 for prev in unique_gaps):
+            unique_gaps.append(float(g_val))
+
+    pos, _ = backend.body_pose_in_base("link6", q)
+    if not np.all(np.isfinite(pos)):
+        raise RuntimeError(f"G2 sweep {label!r} returned non-finite FK position")
+    min_dist = math.inf
+    closest_pair = ""
+    closest_env = False
+    for g_m in unique_gaps:
+        drive = gripper_g2_gap_m_to_sim_drive(g_m)
+        res = backend.check(q, stage=label, gripper_drive=drive)
+        if not math.isfinite(res.min_distance_m):
+            raise RuntimeError(f"G2 sweep {label!r} at gap {g_m * 1000:.1f} mm returned non-finite distance")
+        if res.min_distance_m < min_dist:
+            min_dist = float(res.min_distance_m)
+            closest_pair = f"{res.link_a}<->{res.link_b}"
+            closest_env = bool(res.environment)
+        if res.colliding or res.min_distance_m < min_clearance_m:
+            raise RuntimeError(
+                f"G2 sweep {label!r} failed collision preflight at gap {g_m * 1000:.1f} mm: "
+                f"{res.min_distance_m * 1000:.1f} mm < {min_clearance_m * 1000:.1f} mm "
+                f"({res.link_a}<->{res.link_b}, env={res.environment})"
+            )
+    return CartesianPreflightResult(
+        label=label,
+        max_dq_deg=0.0,
+        min_ee_z_mm=float(pos[2]) * 1000.0,
+        min_dist_mm=min_dist * 1000.0,
+        closest_pair=closest_pair,
+        environment=closest_env,
+    )
+
+
 def check_segment_clearance(
     backend: MujocoCollisionBackend,
     q_start: FloatArray,
@@ -406,6 +497,7 @@ def check_segment_clearance(
     samples: int = INTERP_SAMPLES_PER_SEG,
     min_clearance_m: float = MIN_COLLISION_CLEARANCE_M,
     max_step_dq_deg: float = 95.0,
+    gripper_drives: Sequence[float | None] | None = None,
 ) -> CartesianPreflightResult:
     """Fail-closed linear joint-space collision and step-jump preflight."""
     q0 = np.asarray(q_start, dtype=np.float64)
@@ -415,6 +507,11 @@ def check_segment_clearance(
     max_dq_deg = float(np.max(np.abs(np.degrees(q1 - q0))))
     if not math.isfinite(max_dq_deg) or max_dq_deg > max_step_dq_deg:
         raise RuntimeError(f"Segment {label!r} exceeds max joint jump {max_step_dq_deg} deg: {max_dq_deg:.2f} deg")
+    drives: tuple[float | None, ...] | None = None
+    if gripper_drives is not None:
+        drives = tuple(gripper_drives)
+        if not drives:
+            raise ValueError("gripper_drives must be non-empty when provided")
     min_dist = math.inf
     min_flange_z = math.inf
     closest_pair = ""
@@ -426,19 +523,26 @@ def check_segment_clearance(
         if not np.all(np.isfinite(pos)):
             raise RuntimeError(f"Segment {label!r} step {i} returned non-finite FK position")
         min_flange_z = min(min_flange_z, float(pos[2]))
-        res = backend.check(q, stage=label)
-        if not math.isfinite(res.min_distance_m):
-            raise RuntimeError(f"Segment {label!r} step {i} returned non-finite collision distance")
-        if res.min_distance_m < min_dist:
-            min_dist = float(res.min_distance_m)
-            closest_pair = f"{res.link_a}<->{res.link_b}"
-            closest_env = bool(res.environment)
-        if res.colliding or res.min_distance_m < min_clearance_m:
-            raise RuntimeError(
-                f"Segment {label!r} failed collision preflight at step {i}: "
-                f"{res.min_distance_m * 1000:.1f} mm < {min_clearance_m * 1000:.1f} mm "
-                f"({res.link_a}<->{res.link_b}, env={res.environment})"
-            )
+        if drives is None:
+            step_results = [backend.check(q, stage=label)]
+        else:
+            step_results = [
+                backend.check(q, stage=label) if d is None else backend.check(q, stage=label, gripper_drive=float(d))
+                for d in drives
+            ]
+        for res in step_results:
+            if not math.isfinite(res.min_distance_m):
+                raise RuntimeError(f"Segment {label!r} step {i} returned non-finite collision distance")
+            if res.min_distance_m < min_dist:
+                min_dist = float(res.min_distance_m)
+                closest_pair = f"{res.link_a}<->{res.link_b}"
+                closest_env = bool(res.environment)
+            if res.colliding or res.min_distance_m < min_clearance_m:
+                raise RuntimeError(
+                    f"Segment {label!r} failed collision preflight at step {i}: "
+                    f"{res.min_distance_m * 1000:.1f} mm < {min_clearance_m * 1000:.1f} mm "
+                    f"({res.link_a}<->{res.link_b}, env={res.environment})"
+                )
     return CartesianPreflightResult(
         label=label,
         max_dq_deg=max_dq_deg,
