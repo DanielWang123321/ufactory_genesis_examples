@@ -53,7 +53,7 @@ rl = [
     "imageio[ffmpeg]",
 ]
 real = [
-    "xarm-python-sdk",
+    "xarm-python-sdk>=1.18.20",
     "pyrealsense2",
     "matplotlib>=3.8",
 ]
