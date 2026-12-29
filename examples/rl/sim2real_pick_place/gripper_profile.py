@@ -17,21 +17,20 @@ from ufactory.grippers.g2 import (
     G2_LINKAGE_GEOMETRY,
     G2_STATUS_CAUGHT,
     G2_STATUS_STOPPED,
-    GRIPPER_G2_OPEN_GAP_M,
-    GRIPPER_G2_SIM_OPEN_DRIVE,
     G2LinkageGeometry,
+    g2_gripper_defaults,
     gripper_g2_gap_m_to_sim_drive,
     gripper_g2_sim_drive_to_gap_m,
     is_g2_object_caught,
 )
 from ufactory.grippers.robotiq import (
-    ROBOTIQ_2F_85_LINKAGE,
-    ROBOTIQ_2F_85_OPEN_GAP_M,
-    ROBOTIQ_2F_85_SIM_OPEN_DRIVE,
-    ROBOTIQ_2F_85_SPEC,
     RobotiqLinkageGeometry,
+    get_robotiq_spec,
     robotiq_percent_to_register,
 )
+
+_G2_DEFAULTS = g2_gripper_defaults()
+_ROBOTIQ_2F_85_SPEC = get_robotiq_spec("robotiq_2f_85")
 
 DEFAULT_GRIPPER = "gripper_g2"
 SUPPORTED_GRIPPERS: tuple[str, ...] = ("gripper_g2", "robotiq_2f_85")
@@ -90,12 +89,12 @@ class Sim2RealGripperSpec:
         clamped = self.clamp_gap_m(gap_m)
         if self.name == "gripper_g2":
             return gripper_g2_gap_m_to_sim_drive(clamped)
-        return ROBOTIQ_2F_85_SPEC.gap_m_to_sim_drive(clamped)
+        return _ROBOTIQ_2F_85_SPEC.gap_m_to_sim_drive(clamped)
 
     def sim_drive_to_gap_m(self, drive_rad: float) -> float:
         if self.name == "gripper_g2":
             return gripper_g2_sim_drive_to_gap_m(drive_rad)
-        return ROBOTIQ_2F_85_SPEC.sim_drive_to_gap_m(drive_rad)
+        return _ROBOTIQ_2F_85_SPEC.sim_drive_to_gap_m(drive_rad)
 
     def pad_heights_below_link6_m(
         self,
@@ -142,10 +141,10 @@ G2_GRIPPER_SPEC = Sim2RealGripperSpec(
     right_finger_link="right_finger",
     base_joint_z_m=G2_LINKAGE_GEOMETRY.base_joint_z_m,
     pad_tip_z_m=G2_LINKAGE_GEOMETRY.pad_tip_z_m,
-    open_gap_m=GRIPPER_G2_OPEN_GAP_M,
-    policy_open_gap_m=GRIPPER_G2_OPEN_GAP_M,
+    open_gap_m=_G2_DEFAULTS.open_gap_m,
+    policy_open_gap_m=_G2_DEFAULTS.open_gap_m,
     max_reach_gap_m=0.018,
-    sim_open_drive=GRIPPER_G2_SIM_OPEN_DRIVE,
+    sim_open_drive=_G2_DEFAULTS.open_drive,
     gap_quantization_mm=1.0,
     default_speed_percent=50.0,
     default_force_percent=50.0,
@@ -163,16 +162,16 @@ ROBOTIQ_2F_85_GRIPPER_SPEC = Sim2RealGripperSpec(
     right_finger_link="robotiq_2f_85_right_finger",
     base_joint_z_m=ROBOTIQ_2F_85_BASE_JOINT_Z_M,
     pad_tip_z_m=ROBOTIQ_2F_85_PAD_TIP_Z_M,
-    open_gap_m=ROBOTIQ_2F_85_OPEN_GAP_M,
-    policy_open_gap_m=GRIPPER_G2_OPEN_GAP_M,
+    open_gap_m=_ROBOTIQ_2F_85_SPEC.open_gap_m,
+    policy_open_gap_m=_G2_DEFAULTS.open_gap_m,
     max_reach_gap_m=ROBOTIQ_2F_85_MAX_REACH_GAP_M,
-    sim_open_drive=ROBOTIQ_2F_85_SIM_OPEN_DRIVE,
+    sim_open_drive=_ROBOTIQ_2F_85_SPEC.linkage.drive_lower_rad,
     gap_quantization_mm=85.0 / 255.0,
     default_speed_percent=50.0,
     default_force_percent=15.0,
     combined_tool_load_kg=1.162,
     combined_tool_com_mm=(5.6, -0.1, 53.1),
-    linkage=ROBOTIQ_2F_85_LINKAGE,
+    linkage=_ROBOTIQ_2F_85_SPEC.linkage,
 )
 
 _SPECS: dict[str, Sim2RealGripperSpec] = {
@@ -444,7 +443,7 @@ class Robotiq2F85HardwareIO:
             span = float(self.gpo_closed - self.gpo_open)
             ratio_open = max(0.0, min(1.0, float(self.gpo_closed - r) / span))
             return ratio_open * self.spec.open_gap_mm
-        return ROBOTIQ_2F_85_SPEC.register_to_gap_m(r) * 1000.0
+        return _ROBOTIQ_2F_85_SPEC.register_to_gap_m(r) * 1000.0
 
     def gap_mm_to_register(self, gap_mm: float) -> int:
         val = float(gap_mm)
@@ -454,7 +453,7 @@ class Robotiq2F85HardwareIO:
         if self.gpo_open is not None and self.gpo_closed is not None:
             ratio_closed = 1.0 - clamped / self.spec.open_gap_mm
             return max(0, min(255, int(round(self.gpo_open + ratio_closed * (self.gpo_closed - self.gpo_open)))))
-        return ROBOTIQ_2F_85_SPEC.gap_m_to_register(clamped / 1000.0)
+        return _ROBOTIQ_2F_85_SPEC.gap_m_to_register(clamped / 1000.0)
 
     @staticmethod
     def _read_raw_status(arm: Any) -> tuple[int, dict[str, Any], int]:

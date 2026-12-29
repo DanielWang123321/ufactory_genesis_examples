@@ -11,7 +11,7 @@ import numpy as np
 import torch
 from ufactory.control.dynamics_chain import ArmDynamicsChain
 from ufactory.dynamics.poses import parse_joint_limits
-from ufactory.grippers.g2 import GRIPPER_G2_OPEN_GAP_M
+from ufactory.grippers.g2 import g2_gripper_defaults
 from ufactory.kinematics.orientation import GRIPPER_DOWN_QUAT_XYZW
 from ufactory.robots.paths import robot_urdf, robot_visual_glb_urdf
 from ufactory.robots.registry import get_robot_profile, joint_names
@@ -661,7 +661,9 @@ class XArm6PickPlaceEnv:
                 | (self.metrics.release_confirmed & (~self.metrics.high_release))
             )
             gap_act = torch.where(unclamping_at_table, gap_act.clamp(min=0.0), gap_act)
-        self.gap_cmd = (base_gap + gap_act * self.gap_action_scale).clamp(self.close_floor_gap_m, GRIPPER_G2_OPEN_GAP_M)
+        self.gap_cmd = (base_gap + gap_act * self.gap_action_scale).clamp(
+            self.close_floor_gap_m, g2_gripper_defaults().open_gap_m
+        )
         self.g2_controller.command(self.gap_cmd * 1000, self.g2_speed_percent, self.g2_force_percent)
         return q_prev
 
@@ -1120,8 +1122,8 @@ class XArm6PickPlaceEnv:
                 target_obs,
                 (left - obj) / 0.1,
                 (right - obj) / 0.1,  # 9
-                self.gap_cmd[:, None] / GRIPPER_G2_OPEN_GAP_M,
-                self.measured_gap()[:, None] / GRIPPER_G2_OPEN_GAP_M,  # 2
+                self.gap_cmd[:, None] / g2_gripper_defaults().open_gap_m,
+                self.measured_gap()[:, None] / g2_gripper_defaults().open_gap_m,  # 2
                 (self.ee_setpoint - ee) / self.setpoint_leash_m,  # 3
                 (getattr(self, "obs_forces", self.forces) / 20).clamp(0, 1),
                 m.finger_contact.float(),  # 4

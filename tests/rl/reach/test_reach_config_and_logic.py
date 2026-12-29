@@ -298,14 +298,10 @@ def test_invalid_reach_parameters_are_rejected(tmp_path: Path, text: str, match:
 def test_reach_checkpoint_is_decoupled_from_gripper_and_global_runtime_hash(tmp_path: Path) -> None:
     torch = pytest.importorskip("torch")
     base_reach = load_runtime_config("xarm6", task="reach")
-    overridden_reach = load_runtime_config(
-        "xarm6",
-        task="reach",
-        overrides={"gripper.tool_tip_offset_z_m": 0.999},
-    )
     assert base_reach.gripper is None
-    assert overridden_reach.gripper is None
-    assert base_reach.sha256 == overridden_reach.sha256
+    assert not any("grippers/" in src for src in base_reach.sources)
+    with pytest.raises(ConfigError, match="reach task does not support gripper"):
+        load_runtime_config("xarm6", task="reach", overrides={"gripper.kp": 99.0})
 
     env, reward, robot = build_reach_task_configs("xarm6", recipe_path=RECIPE)
     saved_env = dict(env, runtime_config_sha256="legacy_global_hash_before_g2_recalibration")
