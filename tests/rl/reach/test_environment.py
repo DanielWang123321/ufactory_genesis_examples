@@ -783,3 +783,32 @@ def test_set_viewer_save_directory_sets_window_save_directory(tmp_path) -> None:
     window = SimpleNamespace(_save_directory=None)
     set_viewer_save_directory(window, tmp_path / "modern")
     assert window._save_directory == str(tmp_path / "modern")
+
+
+def test_servo_runtime_profile_for_robot_cfg_matches_gains() -> None:
+    pytest.importorskip("torch")
+    pytest.importorskip("genesis")
+    from ufactory.simulation import JointServoDrive
+
+    from examples.rl.reach.env import _servo_runtime_profile_for_robot_cfg
+
+    default_cfg = {
+        "kp": [3000.0, 3000.0, 2000.0, 40.0, 80.0, 40.0],
+        "kv": [300.0, 300.0, 200.0, 4.0, 8.0, 4.0],
+        "force_lower": [-81.6, -81.6, -30.6, -1.364505, -3.274812, -1.364505],
+        "force_upper": [81.6, 81.6, 30.6, 1.364505, 3.274812, 1.364505],
+    }
+    aligned = _servo_runtime_profile_for_robot_cfg("lite6", default_cfg)
+    assert aligned.arm.kp == pytest.approx(default_cfg["kp"])
+    assert aligned.arm.kv == pytest.approx(default_cfg["kv"])
+    servo = JointServoDrive.from_runtime_profile(aligned, enable_delay=True, enable_integral=True, device="cpu")
+    assert servo.kp.tolist() == pytest.approx(default_cfg["kp"])
+    assert servo.kv.tolist() == pytest.approx(default_cfg["kv"])
+
+    custom_cfg = dict(default_cfg, kv=[250.0, 250.0, 180.0, 3.0, 6.0, 3.0])
+    overridden = _servo_runtime_profile_for_robot_cfg("lite6", custom_cfg)
+    assert overridden.arm.kv == pytest.approx(custom_cfg["kv"])
+    servo_custom = JointServoDrive.from_runtime_profile(
+        overridden, enable_delay=True, enable_integral=True, device="cpu"
+    )
+    assert servo_custom.kv.tolist() == pytest.approx(custom_cfg["kv"])

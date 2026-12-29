@@ -17,7 +17,9 @@ every step.
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import genesis as gs
 import numpy as np
@@ -30,6 +32,32 @@ from ufactory.training.env_protocol import TERMINAL_OBS_ENV_IDS_KEY, TERMINAL_OB
 
 from .config import REACH_ENV_VERSION, REACH_SUCCESS_DISTANCE_M
 from .logic import action_penalty, reach_action_delta_torch, reach_observation, reward_reach_position
+
+
+def _servo_runtime_profile_for_robot_cfg(robot_key: str, robot_cfg: dict[str, Any]) -> Any:
+    """Return a runtime profile whose arm gains and limits match ``robot_cfg``."""
+    runtime_profile = get_robot_runtime_profile(robot_key)
+    arm = runtime_profile.arm
+    kp = tuple(float(v) for v in robot_cfg["kp"]) if "kp" in robot_cfg else arm.kp
+    kv = tuple(float(v) for v in robot_cfg["kv"]) if "kv" in robot_cfg else arm.kv
+    force_lower = tuple(float(v) for v in robot_cfg["force_lower"]) if "force_lower" in robot_cfg else arm.force_lower
+    force_upper = tuple(float(v) for v in robot_cfg["force_upper"]) if "force_upper" in robot_cfg else arm.force_upper
+    effort_limits = (
+        tuple(max(abs(lo), abs(hi)) for lo, hi in zip(force_lower, force_upper, strict=True))
+        if ("force_lower" in robot_cfg or "force_upper" in robot_cfg)
+        else arm.effort_limits
+    )
+    return replace(
+        runtime_profile,
+        arm=replace(
+            arm,
+            kp=kp,
+            kv=kv,
+            force_lower=force_lower,
+            force_upper=force_upper,
+            effort_limits=effort_limits,
+        ),
+    )
 
 
 class ReachEnv:
@@ -167,7 +195,7 @@ class ReachEnv:
             raise ValueError("reach default pose exceeds URDF joint limits")
         self.position_command = self.default_qpos.expand(self.num_envs, -1).clone()
         robot_key = str(robot_cfg.get("robot_key") or Path(robot_cfg["urdf_path"]).parent.name)
-        runtime_profile = get_robot_runtime_profile(robot_key)
+        runtime_profile = _servo_runtime_profile_for_robot_cfg(robot_key, robot_cfg)
         self.arm_servo = JointServoDrive.from_runtime_profile(
             runtime_profile,
             enable_delay=True,
