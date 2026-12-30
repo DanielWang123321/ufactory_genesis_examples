@@ -226,7 +226,7 @@ class Sim2RealGripperIO(Protocol):
         self,
         arm: Any,
         *,
-        preflight_full_stroke_cb: Callable[[], None] | None = None,
+        check_full_stroke_cb: Callable[[], None] | None = None,
     ) -> None: ...
 
     def send_gap_async(
@@ -314,9 +314,9 @@ class G2HardwareIO:
         self,
         arm: Any,
         *,
-        preflight_full_stroke_cb: Callable[[], None] | None = None,
+        check_full_stroke_cb: Callable[[], None] | None = None,
     ) -> None:
-        del preflight_full_stroke_cb
+        del check_full_stroke_cb
         g_prep = int(arm.set_gripper_enable(True, check_baud=False))
         if g_prep != 0:
             raise RuntimeError(f"set_gripper_enable failed: {g_prep}")
@@ -406,7 +406,7 @@ class Robotiq2F85HardwareIO:
     - Never calls ``robotiq_reset()``; raises on any persistent non-zero ``gFLT``.
     - Handles idle transient ``gFLT == 0x09`` via read-only retries.
     - Before activating an unactivated gripper (``gSTA != 3``), requires a full-stroke
-      collision preflight callback because activation physically cycles the fingers.
+      collision check callback because activation physically cycles the fingers.
     - Blocking moves verify ``gPR == target_register`` and ``gPO`` stability rather than
       relying on SDK ``robotiq_wait_motion_completed()``, which does not check ``gPR``.
     """
@@ -521,15 +521,15 @@ class Robotiq2F85HardwareIO:
         self,
         arm: Any,
         *,
-        preflight_full_stroke_cb: Callable[[], None] | None = None,
+        check_full_stroke_cb: Callable[[], None] | None = None,
     ) -> None:
         st = self.read_status_readonly(arm)
         if st.activated:
             return
         # Activation physically sweeps the jaws across the full stroke [0, 85 mm].
-        if preflight_full_stroke_cb is None:
-            raise RuntimeError("Robotiq 2F-85 activation requires a full-stroke clearance preflight callback")
-        preflight_full_stroke_cb()
+        if check_full_stroke_cb is None:
+            raise RuntimeError("Robotiq 2F-85 activation requires a full-stroke clearance check callback")
+        check_full_stroke_cb()
         act_res = arm.robotiq_set_activate(wait=True, check_baud=False)
         act_code = int(act_res[0]) if isinstance(act_res, tuple) else int(act_res)
         if act_code != 0:

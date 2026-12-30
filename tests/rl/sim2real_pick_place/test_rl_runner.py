@@ -2819,13 +2819,13 @@ def test_review_04_checked_g2_open_and_movej_reject_box_wall_hits_without_sdk_mo
 
     # Counterexample A: opening from 55 -> 84 mm at (300, 150, 303) penetrates box wall -> reject with 0 SDK calls.
     arm_a = _RecordingArm(q_open_hit, 55.0)
-    with pytest.raises(RuntimeError, match="failed collision preflight"):
+    with pytest.raises(RuntimeError, match="failed collision check"):
         _open_g2_checked(arm_a, backend, target_pos_mm=84.0, min_clearance_m=0.003, label="open_hit")
     assert arm_a.motion_calls == []
 
     # Counterexample B: MoveJ return at 84 mm hits box wall at step 1/25 (even though 30 mm clears) -> 0 SDK calls.
     arm_b = _RecordingArm(q_ret_start, 84.0)
-    with pytest.raises(RuntimeError, match="failed collision preflight"):
+    with pytest.raises(RuntimeError, match="failed collision check"):
         _movej_checked(arm_b, backend, q_scan, min_clearance_m=0.003, label="return_hit", g2_gap_m=0.084)
     assert arm_b.motion_calls == []
 
@@ -2910,7 +2910,7 @@ def test_review_13_servo_substeps_reschedule_without_burst_after_g2_overrun() ->
         assert b - a >= 10.0 - 1e-6
 
 
-def test_review_14_dry_run_matches_live_first_step_target_and_preflights_start_to_scan(tmp_path: Path) -> None:
+def test_review_14_dry_run_matches_live_first_step_target_and_checks_start_to_scan(tmp_path: Path) -> None:
     from examples.rl.sim2real_pick_place.box_geometry import (
         SCAN_FLANGE_POS_M,
         _urdf_drive_joint_z_from_link6,
@@ -3107,17 +3107,17 @@ def test_robotiq_2f_85_hardware_io_retries_activation_and_blocking_move(monkeypa
     with pytest.raises(RuntimeError, match="gFLT=14"):
         io.read_status_readonly(arm_fault)
 
-    # 3. Activation requires preflight callback; failing preflight aborts before calling robotiq_set_activate.
+    # 3. Activation requires clearance check callback; failing check aborts before calling robotiq_set_activate.
     arm_unact = _StubArm([{"gOBJ": 0, "gSTA": 0, "gFLT": 0, "gPR": 0, "gPO": 3}])
-    with pytest.raises(RuntimeError, match="preflight blocked"):
+    with pytest.raises(RuntimeError, match="clearance check blocked"):
         io.prepare_for_motion(
-            arm_unact, preflight_full_stroke_cb=lambda: (_ for _ in ()).throw(RuntimeError("preflight blocked"))
+            arm_unact, check_full_stroke_cb=lambda: (_ for _ in ()).throw(RuntimeError("clearance check blocked"))
         )
     assert arm_unact.activated_calls == 0
 
-    preflight_ran: list[bool] = []
-    io.prepare_for_motion(arm_unact, preflight_full_stroke_cb=lambda: preflight_ran.append(True))
-    assert preflight_ran == [True]
+    check_ran: list[bool] = []
+    io.prepare_for_motion(arm_unact, check_full_stroke_cb=lambda: check_ran.append(True))
+    assert check_ran == [True]
     assert arm_unact.activated_calls == 1
 
     # 4. Blocking move ignores stale gPR/gOBJ until gPR echoes target_reg and gPO stabilizes,

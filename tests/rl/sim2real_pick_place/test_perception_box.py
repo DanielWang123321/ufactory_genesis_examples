@@ -78,7 +78,7 @@ def test_g2_pad_heights_include_camera_stand() -> None:
     assert 0.178 < tip_30 < 0.181
 
 
-def test_offline_16_frame_replay_and_trial_preflight(tmp_path: Path) -> None:
+def test_offline_16_frame_replay_and_trial_trajectory_check(tmp_path: Path) -> None:
     if not (REPLAY_DIR / "manifest.json").is_file():
         pytest.skip("live replay captures missing")
     summary = replay_directory(REPLAY_DIR, tmp_path)
@@ -105,8 +105,8 @@ def test_offline_16_frame_replay_and_trial_preflight(tmp_path: Path) -> None:
     assert heights["z_pregrasp_m"] - heights["z_grasp_m"] < 0.075
     assert heights["z_transit_m"] == pytest.approx(heights["z_release_m"])
     plan = plan_pick_place_trial(backend, urdf, spec, q_start, det)
-    assert len(plan.preflight) == 8
-    assert [p.label for p in plan.preflight] == [
+    assert len(plan.segment_checks) == 8
+    assert [p.label for p in plan.segment_checks] == [
         "start->scan",
         "scan->pregrasp",
         "pregrasp->grasp",
@@ -116,7 +116,7 @@ def test_offline_16_frame_replay_and_trial_preflight(tmp_path: Path) -> None:
         "lift->scan",
         "release->scan",
     ]
-    for item in plan.preflight:
+    for item in plan.segment_checks:
         floor_mm = 4.0 if item.label in ("pregrasp->grasp", "grasp->lift") else 10.0
         assert item.min_dist_mm >= floor_mm, f"{item.label}: {item.min_dist_mm} < {floor_mm}"
     assert abs(math.degrees(float(plan.q_pregrasp[5]))) <= 46.0
@@ -214,7 +214,7 @@ def test_plan_rejects_cube_near_box_front_wall() -> None:
         z_desk_m=DEFAULT_DESK_Z_M,
     )
     plan_edge = plan_pick_place_trial(backend, urdf, spec, q_start, det_edge)
-    assert len(plan_edge.preflight) == 8
+    assert len(plan_edge.segment_checks) == 8
     assert plan_edge.blend_radius_m == pytest.approx(0.05775, abs=1e-6)
 
     # Y = +120 mm stays rejected by safe spawn zone keep-in check.
@@ -372,7 +372,7 @@ def test_compose_calibrated_urdf_rejects_missing_yaml_and_missing_sn(tmp_path: P
         compose_calibrated_urdf(None, kinematics_yaml=existing_yaml)
 
 
-def test_box_geometry_preflight_delegates_nan_and_jump_rejection(monkeypatch) -> None:
+def test_box_geometry_trajectory_check_delegates_nan_and_jump_rejection(monkeypatch) -> None:
     from types import SimpleNamespace
 
     import examples.rl.sim2real_pick_place.box_geometry as bg
@@ -750,7 +750,7 @@ def test_resolve_d435_color_extrinsic_and_live_verification(tmp_path: Path) -> N
         verify_live_d435_calibration(bad_sn_cam, loaded)
 
 
-def test_robotiq_2f_85_geometry_matches_mujoco_mesh_and_plans_preflight() -> None:
+def test_robotiq_2f_85_geometry_matches_mujoco_mesh_and_plans_trajectory_check() -> None:
     import mujoco
     from ufactory.cameras import compute_link_to_frame_transform
 
@@ -809,7 +809,7 @@ def test_robotiq_2f_85_geometry_matches_mujoco_mesh_and_plans_preflight() -> Non
     gaps = sample_gripper_clearance_gaps_m(0.005, 0.030, gripper="robotiq_2f_85")
     assert any(abs(g - grip.max_reach_gap_m) < 1e-6 for g in gaps)
 
-    # Full 8-segment Stage A planning preflight passes on Robotiq 2F-85.
+    # Full 8-segment Stage A trajectory check passes on Robotiq 2F-85.
     q_start = np.array([-0.007, -0.553, -0.449, 0.003, 1.002, -0.003], dtype=np.float64)
     det = CubeDetection(
         valid=True,
@@ -821,7 +821,7 @@ def test_robotiq_2f_85_geometry_matches_mujoco_mesh_and_plans_preflight() -> Non
         z_desk_m=DEFAULT_DESK_Z_M,
     )
     plan = plan_pick_place_trial(backend, urdf_rq, spec, q_start, det, gripper="robotiq_2f_85")
-    assert len(plan.preflight) == 8
-    for item in plan.preflight:
+    assert len(plan.segment_checks) == 8
+    for item in plan.segment_checks:
         floor_mm = 4.0 if item.label in ("pregrasp->grasp", "grasp->lift") else 10.0
         assert item.min_dist_mm >= floor_mm, f"{item.label}: {item.min_dist_mm} < {floor_mm}"

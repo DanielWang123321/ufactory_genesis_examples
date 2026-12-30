@@ -49,7 +49,7 @@ pytest tests/ -m "not gpu and not slow and not integration and not display and n
 
 ## 文档
 
-- [Sim2Real 真机部署与安全预检手册](docs/sim2real_guide.md)
+- [Sim2Real 真机部署与轨迹碰撞检查手册](docs/sim2real_guide.md)
 - [Sim2Real 基准汇总](docs/benchmarks/sim2real_pick_place.md)
 - [贡献指南](CONTRIBUTING.md) · [路线图](ROADMAP.md) · [安全策略](SECURITY.md) · [变更记录](CHANGELOG.md)
 

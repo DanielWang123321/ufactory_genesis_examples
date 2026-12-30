@@ -1,4 +1,4 @@
-"""Box geometry, gripper fingertip height, symmetric yaw alignment, IK, and MuJoCo preflight."""
+"""Box geometry, gripper fingertip height, symmetric yaw alignment, IK, and MuJoCo trajectory checks."""
 
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ from ufactory.kinematics.tcp_offset import pose_flange_to_tcp
 from ufactory.robots.assembly import compose_robot_urdf
 from ufactory.safety.adapters.mujoco import EnvironmentObstacle, MujocoCollisionBackend
 from ufactory.safety.cartesian import (
-    CartesianPreflightResult,
+    CartesianCheckResult,
     flange_down_target_matrix,
     solve_mujoco_pose_ik_dls,
 )
@@ -425,7 +425,7 @@ def solve_symmetric_aligned_ik(
     return q, pe, re, yaw
 
 
-SegmentPreflight = CartesianPreflightResult
+SegmentCheckResult = CartesianCheckResult
 
 
 def sample_gripper_clearance_gaps_m(
@@ -474,7 +474,7 @@ def check_gripper_gap_sweep_clearance(
     samples: int = 11,
     min_clearance_m: float = MIN_COLLISION_CLEARANCE_M,
     gripper: str = DEFAULT_GRIPPER,
-) -> CartesianPreflightResult:
+) -> CartesianCheckResult:
     """Fail-closed in-place jaw sweep clearance check from ``gap_start_m`` to ``gap_end_m``."""
     spec = get_gripper_spec(gripper)
     q = np.asarray(q_rad, dtype=np.float64).reshape(-1)
@@ -513,11 +513,11 @@ def check_gripper_gap_sweep_clearance(
             closest_env = bool(res.environment)
         if res.colliding or res.min_distance_m < min_clearance_m:
             raise RuntimeError(
-                f"Gripper sweep {label!r} failed collision preflight at gap {g_m * 1000:.1f} mm: "
+                f"Gripper sweep {label!r} failed collision check at gap {g_m * 1000:.1f} mm: "
                 f"{res.min_distance_m * 1000:.1f} mm < {min_clearance_m * 1000:.1f} mm "
                 f"({res.link_a}<->{res.link_b}, env={res.environment})"
             )
-    return CartesianPreflightResult(
+    return CartesianCheckResult(
         label=label,
         max_dq_deg=0.0,
         min_ee_z_mm=float(pos[2]) * 1000.0,
@@ -536,7 +536,7 @@ def check_g2_gap_sweep_clearance(
     label: str,
     samples: int = 11,
     min_clearance_m: float = MIN_COLLISION_CLEARANCE_M,
-) -> CartesianPreflightResult:
+) -> CartesianCheckResult:
     """Fail-closed in-place G2 jaw sweep clearance check from ``gap_start_m`` to ``gap_end_m``."""
     return check_gripper_gap_sweep_clearance(
         backend,
@@ -560,8 +560,8 @@ def check_segment_clearance(
     min_clearance_m: float = MIN_COLLISION_CLEARANCE_M,
     max_step_dq_deg: float = 95.0,
     gripper_drives: Sequence[float | None] | None = None,
-) -> CartesianPreflightResult:
-    """Fail-closed linear joint-space collision and step-jump preflight."""
+) -> CartesianCheckResult:
+    """Fail-closed linear joint-space collision and step-jump trajectory check."""
     q0 = np.asarray(q_start, dtype=np.float64)
     q1 = np.asarray(q_end, dtype=np.float64)
     if not (np.all(np.isfinite(q0)) and np.all(np.isfinite(q1))):
@@ -601,11 +601,11 @@ def check_segment_clearance(
                 closest_env = bool(res.environment)
             if res.colliding or res.min_distance_m < min_clearance_m:
                 raise RuntimeError(
-                    f"Segment {label!r} failed collision preflight at step {i}: "
+                    f"Segment {label!r} failed collision check at step {i}: "
                     f"{res.min_distance_m * 1000:.1f} mm < {min_clearance_m * 1000:.1f} mm "
                     f"({res.link_a}<->{res.link_b}, env={res.environment})"
                 )
-    return CartesianPreflightResult(
+    return CartesianCheckResult(
         label=label,
         max_dq_deg=max_dq_deg,
         min_ee_z_mm=min_flange_z * 1000.0,
@@ -630,8 +630,8 @@ def check_cartesian_segment_clearance(
     max_abs_j6_deg: float = 52.0,
     max_abs_j4_deg: float = MAX_ABS_J4_DEG,
     gripper_drives: Sequence[float | None] | None = None,
-) -> CartesianPreflightResult:
-    """Fail-closed Cartesian straight-line (MoveL) preflight delegating to ``ufactory.safety.cartesian``."""
+) -> CartesianCheckResult:
+    """Fail-closed Cartesian straight-line (MoveL) trajectory check delegating to ``ufactory.safety.cartesian``."""
 
     def _ik(target_pose: FloatArray, q_prev: FloatArray) -> tuple[FloatArray, float, float]:
         return solve_ik_dls(
@@ -693,8 +693,8 @@ def check_blended_corner_clearance(
     max_abs_j6_deg: float = 52.0,
     max_abs_j4_deg: float = MAX_ABS_J4_DEG,
     gripper_drives: Sequence[float | None] | None = None,
-) -> CartesianPreflightResult:
-    """Fail-closed quadratic Bezier corner-blend preflight delegating to ``ufactory.safety.cartesian``."""
+) -> CartesianCheckResult:
+    """Fail-closed quadratic Bezier corner-blend trajectory check delegating to ``ufactory.safety.cartesian``."""
 
     def _ik(target_pose: FloatArray, q_prev: FloatArray) -> tuple[FloatArray, float, float]:
         return solve_ik_dls(

@@ -1036,7 +1036,7 @@ def _run_dry_run_check(
     gap_cur_m = grip_spec.clamp_gap_m(float(g2_gap_mm) / 1000.0)
     q_scan, pe_s, re_s = solve_ik_dls(backend, flange_target_matrix(SCAN_FLANGE_POS_M, 0.0), q_arm)
     q_scan = validate_ik_solution(q_scan, pe_s, re_s, label="dry-run SCAN", max_pos_err_m=0.001, max_rot_err_deg=0.3)
-    preflight_start_scan = check_segment_clearance(
+    check_start_scan = check_segment_clearance(
         backend,
         q_arm,
         q_scan,
@@ -1044,7 +1044,7 @@ def _run_dry_run_check(
         min_clearance_m=MIN_COLLISION_CLEARANCE_M,
         gripper_drives=(grip_spec.gap_m_to_sim_drive(gap_cur_m),),
     )
-    preflight_open_g2 = check_gripper_gap_sweep_clearance(
+    check_open_g2 = check_gripper_gap_sweep_clearance(
         backend,
         q_scan,
         gap_cur_m,
@@ -1069,7 +1069,7 @@ def _run_dry_run_check(
     q_pstart = validate_ik_solution(
         q_pstart, pe_p, re_p, label="dry-run policy start", max_pos_err_m=0.001, max_rot_err_deg=0.3
     )
-    preflight_pstart = check_segment_clearance(
+    check_pstart = check_segment_clearance(
         backend,
         q_scan,
         q_pstart,
@@ -1127,9 +1127,9 @@ def _run_dry_run_check(
         "aligned_yaw_deg": round(aligned_yaw, 2),
         "start_yaw_deg": round(start_yaw, 2),
         "box_yaw_deg": round(box_yaw, 2),
-        "start_to_scan_min_dist_mm": round(preflight_start_scan.min_dist_mm, 2),
-        "scan_open_g2_min_dist_mm": round(preflight_open_g2.min_dist_mm, 2),
-        "scan_to_pstart_min_dist_mm": round(preflight_pstart.min_dist_mm, 2),
+        "start_to_scan_min_dist_mm": round(check_start_scan.min_dist_mm, 2),
+        "scan_open_g2_min_dist_mm": round(check_open_g2.min_dist_mm, 2),
+        "scan_to_pstart_min_dist_mm": round(check_pstart.min_dist_mm, 2),
         "obs_dim": int(obs.shape[0]),
         "obs_min": round(float(obs.min()), 4),
         "obs_max": round(float(obs.max()), 4),
@@ -1393,7 +1393,7 @@ def main(argv: list[str] | None = None) -> None:
             if grip_spec.name != "gripper_g2":
                 gripper_io.prepare_for_motion(
                     arm,
-                    preflight_full_stroke_cb=lambda: check_gripper_gap_sweep_clearance(
+                    check_full_stroke_cb=lambda: check_gripper_gap_sweep_clearance(
                         backend,
                         q_scan,
                         0.0,

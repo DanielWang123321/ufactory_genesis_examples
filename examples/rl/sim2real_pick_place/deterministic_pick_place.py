@@ -54,7 +54,7 @@ from examples.rl.sim2real_pick_place.box_geometry import (
     SPAWN_X_RANGE_M,
     SPAWN_Y_RANGE_M,
     BoxTaskSpec,
-    SegmentPreflight,
+    SegmentCheckResult,
     adaptive_arch_blend_radius_m,
     build_collision_backend,
     check_blended_corner_clearance,
@@ -103,7 +103,7 @@ class TrialPlan:
     box_yaw_deg: float
     blend_radius_m: float
     heights_m: dict[str, float]
-    preflight: tuple[SegmentPreflight, ...]
+    segment_checks: tuple[SegmentCheckResult, ...]
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -126,7 +126,7 @@ class TrialPlan:
                 "lift": np.round(np.degrees(self.q_lift), 2).tolist(),
                 "release": np.round(np.degrees(self.q_release), 2).tolist(),
             },
-            "preflight": [p.to_dict() for p in self.preflight],
+            "segment_checks": [p.to_dict() for p in self.segment_checks],
         }
 
 
@@ -144,7 +144,7 @@ def plan_pick_place_trial(
     min_clearance_m: float = MIN_COLLISION_CLEARANCE_M,
     gripper: str = DEFAULT_GRIPPER,
 ) -> TrialPlan:
-    """Plan and MuJoCo-preflight MoveJ entry, MoveL segments, and lift corner blend."""
+    """Plan and MuJoCo-check MoveJ entry, MoveL segments, and lift corner blend."""
     if not cube_det.valid:
         raise RuntimeError(f"Cannot plan with invalid detection: {cube_det.reason}")
     assert cube_det.cube_center_base_m is not None
@@ -262,11 +262,11 @@ def plan_pick_place_trial(
         or release_open84.min_distance_m < min_clearance_m
     ):
         raise RuntimeError(
-            f"Release open-84mm pose failed collision preflight: "
+            f"Release open-84mm pose failed collision check: "
             f"{release_open84.min_distance_m * 1000:.1f} mm < {min_clearance_m * 1000:.1f} mm "
             f"({release_open84.link_a}<->{release_open84.link_b}, env={release_open84.environment})"
         )
-    preflight = (
+    segment_checks = (
         check_segment_clearance(backend, q_start, q_scan, label="start->scan", min_clearance_m=min_clearance_m),
         scan_pregrasp_res,
         pregrasp_grasp_res,
@@ -344,7 +344,7 @@ def plan_pick_place_trial(
         box_yaw_deg=box_yaw_deg,
         blend_radius_m=resolved_blend_m,
         heights_m=heights,
-        preflight=preflight,
+        segment_checks=segment_checks,
     )
 
 
@@ -820,7 +820,7 @@ def run(args: argparse.Namespace) -> None:
                 _move_joint(arm, q_scan_init, speed_rad_s=args.movej_speed_rad_s)
                 gripper_io.prepare_for_motion(
                     arm,
-                    preflight_full_stroke_cb=lambda: check_gripper_gap_sweep_clearance(
+                    check_full_stroke_cb=lambda: check_gripper_gap_sweep_clearance(
                         backend,
                         q_scan_init,
                         0.0,
@@ -957,7 +957,7 @@ def run(args: argparse.Namespace) -> None:
                     results.append(rec)
                     _flush_summary()
                     print(
-                        f"[DRY-RUN OK] All {len(plan.preflight)} preflight checks passed "
+                        f"[DRY-RUN OK] All {len(plan.segment_checks)} trajectory checks passed "
                         "(start->scan + 5 MoveL + lift->scan + blend@lift)"
                     )
                     continue
