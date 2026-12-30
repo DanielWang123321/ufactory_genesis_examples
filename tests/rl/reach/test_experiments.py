@@ -77,7 +77,7 @@ def test_parse_args_accepts_all_genesis_backends(backend):
 
 def test_parse_args_backend_reads_runtime_config_and_allows_cli_override(tmp_path):
     overlay = tmp_path / "cpu.yaml"
-    overlay.write_text("schema_version: 1\nsimulation:\n  backend: cpu\n", encoding="utf-8")
+    overlay.write_text("format_version: 1\nsimulation:\n  backend: cpu\n", encoding="utf-8")
     from_config = experiments.parse_args(["--runtime-config", str(overlay)])
     assert from_config.backend == "cpu"
     overridden = experiments.parse_args(["--runtime-config", str(overlay), "--backend", "cuda"])

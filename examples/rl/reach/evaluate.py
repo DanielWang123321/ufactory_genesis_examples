@@ -254,13 +254,13 @@ def _write_summary_json(
     summary: dict,
     reports: list[dict],
 ) -> None:
-    """Write an immutable schema_version=1 evaluation report."""
+    """Write an immutable format_version=1 evaluation report."""
     summary_path.parent.mkdir(parents=True, exist_ok=True)
     with summary_path.open("x", encoding="utf-8") as stream:
         stream.write(
             json.dumps(
                 {
-                    "schema_version": 1,
+                    "format_version": 1,
                     "framework": bundle["framework"],
                     "checkpoint": str(bundle["checkpoint"]),
                     "checkpoint_sha256": bundle["manifest"].checkpoint_sha256,

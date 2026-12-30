@@ -412,7 +412,7 @@ class XArm6PickPlaceEnv:
 
     def training_state_dict(self) -> dict[str, Any]:
         return {
-            "schema_version": 5,
+            "format_version": 5,
             "action_contract": PICK_PLACE_ACTION_CONTRACT,
             "total_env_steps": int(self.total_env_steps),
         }
@@ -420,7 +420,7 @@ class XArm6PickPlaceEnv:
     def load_training_state_dict(self, state: dict[str, Any]) -> None:
         if (
             not isinstance(state, dict)
-            or state.get("schema_version") != 5
+            or state.get("format_version") != 5
             or state.get("action_contract") != PICK_PLACE_ACTION_CONTRACT
         ):
             raise ValueError("checkpoint environment state is incompatible with v5; retrain the policy")

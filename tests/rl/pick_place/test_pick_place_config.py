@@ -59,7 +59,7 @@ def test_pick_place_rl_rejects_non_xarm6_robots() -> None:
 )
 def test_pick_place_rejects_unused_runtime_overrides(tmp_path: Path, overlay: dict) -> None:
     path = tmp_path / "runtime.yaml"
-    path.write_text(_yaml({"schema_version": 1, **overlay}), encoding="utf-8")
+    path.write_text(_yaml({"format_version": 1, **overlay}), encoding="utf-8")
     with pytest.raises(ValueError, match="unsupported pick-place RL runtime override"):
         load_pick_place_rl_runtime_config("xarm6", config_path=path)
 
@@ -82,7 +82,7 @@ def test_pick_place_supported_overrides_reach_the_environment(tmp_path: Path) ->
     path.write_text(
         _yaml(
             {
-                "schema_version": 1,
+                "format_version": 1,
                 "task": {"parameters": {"object_mass_kg": 0.02, "workspace_upper_m": [0.6, 0.35, 0.55]}},
                 "gripper": {"damping": 0.2, "frictionloss": 0.1},
                 "simulation": {"g2": {"speed_percent": 90, "force_percent": 80}},

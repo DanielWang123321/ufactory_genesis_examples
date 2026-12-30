@@ -221,12 +221,12 @@ def _validate_pick_place_runtime_overrides(config_path: str | Path | None) -> No
         overlay = yaml.safe_load(Path(config_path).expanduser().read_text(encoding="utf-8"))
     except (OSError, yaml.YAMLError) as exc:
         raise ConfigError(f"cannot read pick-place RL runtime configuration: {exc}") from exc
-    if not isinstance(overlay, dict) or overlay.get("schema_version") != 1:
-        raise ConfigError("pick-place RL runtime configuration requires schema_version 1")
+    if not isinstance(overlay, dict) or overlay.get("format_version") != 1:
+        raise ConfigError("pick-place RL runtime configuration requires format_version 1")
 
     def validate(mapping: dict[str, Any], prefix: str = "") -> None:
         for key, value in mapping.items():
-            if not prefix and key == "schema_version":
+            if not prefix and key == "format_version":
                 continue
             field = f"{prefix}.{key}" if prefix else str(key)
             if isinstance(value, dict):

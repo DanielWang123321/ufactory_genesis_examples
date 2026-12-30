@@ -44,7 +44,7 @@ def write_sim2real_checkpoint_manifest(
     if not cfg_path.is_file():
         raise FileNotFoundError(f"resolved config not found: {cfg_path}")
     payload = {
-        "schema_version": 1,
+        "format_version": 1,
         "task": SIM2REAL_TASK_NAME,
         "framework": "rsl_rl",
         "checkpoint_file": ckpt.name,
@@ -84,8 +84,8 @@ def validate_sim2real_checkpoint_manifest(
         raise ValueError(f"checkpoint manifest must be a JSON object: {mpath}")
 
     failures: list[str] = []
-    if data.get("schema_version") != 1:
-        failures.append("schema_version")
+    if data.get("format_version") != 1:
+        failures.append("format_version")
     if data.get("task") != SIM2REAL_TASK_NAME:
         failures.append("task")
     if data.get("framework") != "rsl_rl":

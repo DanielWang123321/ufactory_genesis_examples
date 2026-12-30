@@ -48,7 +48,7 @@ def _write_smoke_configs(tmp_path: Path, *, sb3_override: dict | None = None, na
 
     runtime_path = tmp_path / f"{name}_runtime.yaml"
     runtime_path.write_text(
-        yaml.safe_dump({"schema_version": 1, "task": {"parameters": {"episode_length_s": 0.16}}}, sort_keys=False),
+        yaml.safe_dump({"format_version": 1, "task": {"parameters": {"episode_length_s": 0.16}}}, sort_keys=False),
         encoding="utf-8",
     )
     return recipe_path, runtime_path

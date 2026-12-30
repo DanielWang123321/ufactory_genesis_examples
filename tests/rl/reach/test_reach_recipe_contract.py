@@ -12,7 +12,7 @@ RECIPE = Path(__file__).resolve().parents[3] / "examples" / "rl" / "reach" / "re
 
 def test_reach_recipe_has_the_three_training_sections() -> None:
     recipe = load_training_recipe(RECIPE)
-    assert set(recipe) == {"schema_version", "environment", "reward", "train"}
+    assert set(recipe) == {"format_version", "environment", "reward", "train"}
     assert recipe["environment"]["num_envs"] == 4096
     assert recipe["environment"]["genesis_performance_mode"] is True
     assert recipe["train"]["algorithm"]["learning_rate"] == pytest.approx(3.0e-4)

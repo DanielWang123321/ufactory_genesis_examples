@@ -675,7 +675,7 @@ def test_resolve_d435_color_extrinsic_and_live_verification(tmp_path: Path) -> N
     # Point-transform semantics: P_depth = T_color_to_depth @ P_color  =>  T_c2d = inv(T_flange_depth) @ T_flange_color.
     t_c2d = np.linalg.inv(nom_d) @ nom_c
     calib = CameraCalibration(
-        schema_version=1,
+        format_version=1,
         camera_model="d435",
         camera_sn="CAM_SN_001",
         robot_sn="TEST_SN_001",
@@ -699,7 +699,7 @@ def test_resolve_d435_color_extrinsic_and_live_verification(tmp_path: Path) -> N
     calib_rev_path = save_camera_calibration(
         tmp_path / "d435_depth_ref_rev.yaml",
         CameraCalibration(
-            schema_version=1,
+            format_version=1,
             camera_model="d435",
             camera_sn="CAM_SN_001",
             robot_sn="TEST_SN_001",
@@ -725,7 +725,7 @@ def test_resolve_d435_color_extrinsic_and_live_verification(tmp_path: Path) -> N
     no_rsn_path = save_camera_calibration(
         tmp_path / "d435_no_rsn.yaml",
         CameraCalibration(
-            schema_version=1,
+            format_version=1,
             camera_model="d435",
             camera_sn="CAM_SN_001",
             robot_sn=None,

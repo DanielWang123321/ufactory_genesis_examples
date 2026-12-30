@@ -1,6 +1,6 @@
 # Force-Free Asymmetric PPO Sim2Real pick-and-place recipe (xArm6 + G2 + D435 -> packaging box).
 # Calibrated against Stage A 20/20 live acceptance baseline (20261222_141942/summary.json).
-schema_version: 1
+format_version: 1
 
 environment:
   task_name: sim2real_box_pick_place
