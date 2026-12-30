@@ -7,7 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from ufactory.config.models import G2_PHYSICS_PROFILE
+from ufactory.config.models import G2_PHYSICS_MODEL
 from ufactory.training import (
     ArtifactError,
     load_training_config,
@@ -25,9 +25,9 @@ from examples.rl.pick_place.config import (
 
 def controller(monkeypatch):
     torch = pytest.importorskip("torch")
-    from examples.rl.pick_place.runtime import configure_runtime
+    from examples.rl.pick_place.env_setup import setup_training_env
 
-    configure_runtime()
+    setup_training_env()
     pytest.importorskip("genesis")
     from examples.rl.pick_place import env as module
     from examples.rl.pick_place.env import XArm6PickPlaceEnv
@@ -357,15 +357,15 @@ def test_old_phase_checkpoint_requires_retraining(tmp_path):
         (3, 70, "cartesian_and_g2_gap_delta_v3"),
         (4, 70, "cartesian_and_g2_gap_delta_v4"),
     ):
-        env = {"env_version": old_ver, "num_obs": old_obs, "num_actions": 4, "physics_profile": G2_PHYSICS_PROFILE}
+        env = {"env_version": old_ver, "num_obs": old_obs, "num_actions": 4, "physics_model": G2_PHYSICS_MODEL}
         checkpoint, config = artifact(tmp_path, env, old_contract)
         with pytest.raises(ArtifactError, match="v5.*retrain"):
             validate_checkpoint_artifacts(
                 checkpoint,
                 config,
                 expected_task="pick_place",
-                expected_runtime_env={"env_version": 5},
-                runtime_env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
+                expected_env={"env_version": 5},
+                env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
                 task_validator=validate_pick_place_checkpoint_contract,
             )
 
@@ -388,7 +388,7 @@ def test_v3_control_contract_is_validated(tmp_path, field, value):
         "action_scale": 0.005,
         "press_limit_m": 0.001,
         "control": "cartesian_and_g2_gap_increment",
-        "physics_profile": G2_PHYSICS_PROFILE,
+        "physics_model": G2_PHYSICS_MODEL,
     }
     checkpoint, config = artifact(tmp_path, env, PICK_PLACE_ACTION_CONTRACT)
     expected = deepcopy(env)
@@ -398,8 +398,8 @@ def test_v3_control_contract_is_validated(tmp_path, field, value):
             checkpoint,
             config,
             expected_task="pick_place",
-            expected_runtime_env=expected,
-            runtime_env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
+            expected_env=expected,
+            env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
             task_validator=validate_pick_place_checkpoint_contract,
         )
 
@@ -410,7 +410,7 @@ def test_v3_checkpoint_meta_rejects_wrong_executor(tmp_path):
         "env_version": 5,
         "num_obs": 70,
         "num_actions": 4,
-        "physics_profile": G2_PHYSICS_PROFILE,
+        "physics_model": G2_PHYSICS_MODEL,
     }
     checkpoint, config = artifact(tmp_path, env, "guarded")
     with pytest.raises(ArtifactError, match="action contract"):
@@ -438,8 +438,8 @@ def test_v3_checkpoint_loads_when_contract_matches(tmp_path):
         checkpoint,
         config,
         expected_task="pick_place",
-        expected_runtime_env=expected,
-        runtime_env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
+        expected_env=expected,
+        env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
         task_validator=validate_pick_place_checkpoint_contract,
     )
     assert state == {"actor_state_dict": {}, "critic_state_dict": {}}
@@ -752,11 +752,11 @@ def test_c10_gpu_flange_limits_and_finite_horizon_timeout() -> None:
 
         from examples.rl.pick_place.config import build_pick_place_task_configs
         from examples.rl.pick_place.env import XArm6PickPlaceEnv
-        from examples.rl.pick_place.runtime import DEFAULT_RECIPE, configure_runtime
+        from examples.rl.pick_place.env_setup import DEFAULT_RECIPE, setup_training_env
         from ufactory.simulation.compat import require_genesis_runtime
         from ufactory.simulation.g2_adapter import pad_centers
 
-        configure_runtime()
+        setup_training_env()
         env_cfg, reward_cfg, robot_cfg = build_pick_place_task_configs("xarm6", recipe_path=DEFAULT_RECIPE)
         env_cfg["num_envs"] = 4
         require_genesis_runtime(gs)
@@ -816,11 +816,11 @@ def test_pick_place_direct_table_contact_sensor_criteria_gpu() -> None:
 
         from examples.rl.pick_place.config import build_pick_place_task_configs
         from examples.rl.pick_place.env import XArm6PickPlaceEnv
-        from examples.rl.pick_place.runtime import DEFAULT_RECIPE, configure_runtime
+        from examples.rl.pick_place.env_setup import DEFAULT_RECIPE, setup_training_env
         from ufactory.simulation import contact_sensor_filter_link_ids
         from ufactory.simulation.compat import require_genesis_runtime
 
-        configure_runtime()
+        setup_training_env()
         env_cfg, reward_cfg, robot_cfg = build_pick_place_task_configs("xarm6", recipe_path=DEFAULT_RECIPE)
         env_cfg["num_envs"] = 4
         require_genesis_runtime(gs)
@@ -939,7 +939,7 @@ def test_pick_place_direct_table_contact_sensor_criteria_gpu() -> None:
 
 def test_pick_place_apply_action_routes_arm_servo_without_droop_offset(monkeypatch):
     torch = pytest.importorskip("torch")
-    from ufactory.robots.runtime import get_robot_runtime_profile
+    from ufactory.robots.params import get_robot_params
     from ufactory.simulation import JointServoDrive
 
     env = controller(monkeypatch)
@@ -952,8 +952,8 @@ def test_pick_place_apply_action_routes_arm_servo_without_droop_offset(monkeypat
         get_dofs_velocity=lambda _idx: torch.zeros(2, 6),
         control_dofs_position_velocity=lambda pos, vel, _idx: servo_calls.append((pos.clone(), vel.clone())),
     )
-    env.arm_servo = JointServoDrive.from_runtime_profile(
-        get_robot_runtime_profile("xarm6"),
+    env.arm_servo = JointServoDrive.from_robot_params(
+        get_robot_params("xarm6"),
         enable_delay=True,
         enable_integral=True,
         num_envs=2,
@@ -1321,8 +1321,8 @@ def test_pick_place_sb3_config_checkpoint_and_inference(tmp_path: Path, monkeypa
         config_path,
         expected_task="pick_place",
         expected_robot_key="xarm6_1305",
-        expected_runtime_env=expected_env,
-        runtime_env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
+        expected_env=expected_env,
+        env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
         task_validator=validate_pick_place_checkpoint_contract,
     )
     assert meta.framework == "sb3"
@@ -1344,8 +1344,8 @@ def test_pick_place_sb3_config_checkpoint_and_inference(tmp_path: Path, monkeypa
             config_path,
             expected_task="pick_place",
             expected_robot_key="xarm6_1305",
-            expected_runtime_env=tampered_env,
-            runtime_env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
+            expected_env=tampered_env,
+            env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
             task_validator=validate_pick_place_checkpoint_contract,
         )
 
@@ -1354,7 +1354,7 @@ def test_pick_place_sb3_config_checkpoint_and_inference(tmp_path: Path, monkeypa
 def test_rl_batch_control_and_independent_reset() -> None:
     import genesis as gs
     import torch
-    from ufactory.config import load_runtime_config
+    from ufactory.config import load_robot_config
     from ufactory.simulation import GenesisRuntimeManager
 
     from examples.rl.pick_place.config import build_pick_place_task_configs
@@ -1364,7 +1364,7 @@ def test_rl_batch_control_and_independent_reset() -> None:
     recipe = Path(__file__).resolve().parents[3] / "examples/rl/pick_place/recipe.yaml"
     env_cfg, reward, robot = build_pick_place_task_configs("xarm6", recipe_path=recipe)
     env_cfg.update(num_envs=num_envs)
-    with GenesisRuntimeManager(load_runtime_config("xarm6").simulation):
+    with GenesisRuntimeManager(load_robot_config("xarm6").simulation):
         assert str(gs.device).startswith("cuda"), "GPU acceptance must not silently fall back to CPU"
         env = XArm6PickPlaceEnv(env_cfg=env_cfg, reward_cfg=reward, robot_cfg=robot, show_viewer=False)
         env.reset()

@@ -8,8 +8,8 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
-from ufactory.config import ConfigError, load_runtime_config
-from ufactory.config.models import G2_PHYSICS_PROFILE
+from ufactory.config import ConfigError, load_robot_config
+from ufactory.config.models import G2_PHYSICS_MODEL
 from ufactory.training import ArtifactError, CheckpointMeta, load_training_recipe
 
 PICK_PLACE_ENV_VERSION = 5
@@ -24,7 +24,7 @@ PICK_PLACE_RL_ROBOTS = ("xarm6", "xarm6_1305")
 PICK_PLACE_RL_NOSLIP_ITERATIONS = 0
 
 PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS: tuple[str, ...] = (
-    "physics_profile",
+    "physics_model",
     "g2",
     "g2_physics",
     "episode_length_s",
@@ -211,7 +211,7 @@ def validate_pick_place_contact_force_sensor_config(
     return validated
 
 
-def _validate_pick_place_runtime_overrides(config_path: str | Path | None) -> None:
+def _validate_pick_place_config_overrides(config_path: str | Path | None) -> None:
     if config_path is None:
         return
     import yaml
@@ -238,11 +238,11 @@ def _validate_pick_place_runtime_overrides(config_path: str | Path | None) -> No
     validate(override)
 
 
-def load_pick_place_rl_runtime_config(robot: str, *, config_path: str | Path | None = None) -> Any:
+def load_pick_place_rl_robot_config(robot: str, *, config_path: str | Path | None = None) -> Any:
     """Resolve the runtime configuration shared by pick-place RL training and evaluation."""
 
-    _validate_pick_place_runtime_overrides(config_path)
-    return load_runtime_config(
+    _validate_pick_place_config_overrides(config_path)
+    return load_robot_config(
         robot,
         task="pick_place",
         config_path=config_path,
@@ -256,16 +256,16 @@ def build_pick_place_task_configs(
     robot: str,
     *,
     recipe_path: str | Path,
-    runtime_config_path: str | Path | None = None,
+    robot_config_path: str | Path | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     """Resolve the retained xArm6 + Gripper G2 pick-place RL task."""
 
-    from ufactory.simulation import G2_PHYSICS_PROFILE as sim_g2_profile
+    from ufactory.simulation import G2_PHYSICS_MODEL as sim_g2_profile
     from ufactory.simulation.g2_model import g2_physics_summary
 
     if robot not in PICK_PLACE_RL_ROBOTS:
         raise ValueError("the pick-place RL environment supports only xArm6 + Gripper G2")
-    config = load_pick_place_rl_runtime_config(robot, config_path=runtime_config_path)
+    config = load_pick_place_rl_robot_config(robot, config_path=robot_config_path)
     if config.gripper is None or config.gripper.adapter != "g2":
         raise ValueError("the pick-place RL environment requires Gripper G2")
     params = config.task.parameters
@@ -306,7 +306,7 @@ def build_pick_place_task_configs(
             raise ValueError(f"pick-place v{PICK_PLACE_ENV_VERSION} requires positive {key}")
     env_cfg.update(
         {
-            "physics_profile": sim_g2_profile,
+            "physics_model": sim_g2_profile,
             "g2": {
                 "speed_percent": config.simulation.g2.speed_percent,
                 "force_percent": config.simulation.g2.force_percent,
@@ -351,5 +351,5 @@ def validate_pick_place_checkpoint_contract(
             )
         if meta.executor_action_contract != PICK_PLACE_ACTION_CONTRACT:
             raise ArtifactError("checkpoint artifact mismatch: pick-place v5 action contract (retrain the policy)")
-        if env.get("physics_profile") != G2_PHYSICS_PROFILE:
+        if env.get("physics_model") != G2_PHYSICS_MODEL:
             raise ArtifactError("checkpoint artifact mismatch: G2 physics version (retrain the policy)")

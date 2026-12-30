@@ -20,7 +20,7 @@ from ufactory.visualization.viewer import (
     resolve_default_viewer_res,
 )
 
-from .runtime import OUTPUT_ROOT
+from .env_setup import OUTPUT_ROOT
 
 
 class RealtimeClock:

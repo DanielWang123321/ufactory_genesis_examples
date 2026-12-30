@@ -8,25 +8,25 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .runtime import (
+from .env_setup import (
     DEFAULT_RECIPE,
     OUTPUT_ROOT,
     REACH_BACKENDS,
     REACH_FRAMEWORKS,
-    configure_runtime,
+    check_rsl_rl_installed,
+    check_sb3_installed,
     reach_backend_constant,
     require_backend,
     require_checkpoint,
-    require_rsl_runtime,
-    require_sb3_runtime,
     resolve_reach_backend,
     resolve_reach_robot,
+    setup_training_env,
 )
 
-configure_runtime()
+setup_training_env()
 
 import genesis as gs
-from ufactory.config import discover_asset_locator, load_runtime_config, resolve_runtime_config_sources
+from ufactory.config import discover_asset_locator, load_robot_config, resolve_robot_config_sources
 from ufactory.simulation.compat import require_genesis_runtime
 from ufactory.training import (
     build_sb3_train_config,
@@ -40,7 +40,7 @@ from ufactory.training import (
     write_run_metadata,
     write_training_config,
 )
-from ufactory.training.runtime import prepare_log_dir
+from ufactory.training.env_setup import prepare_log_dir
 
 from .config import (
     REACH_ACTION_CONTRACT,
@@ -65,7 +65,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Train the bare-arm UFACTORY reach task")
     parser.add_argument("--robot", default=None, choices=REACH_RL_ROBOTS)
     parser.add_argument("--recipe", type=Path, default=DEFAULT_RECIPE)
-    parser.add_argument("--runtime-config", type=Path)
+    parser.add_argument("--robot-config", type=Path)
     parser.add_argument("-e", "--exp-name", default=None)
     parser.add_argument("--log-dir", type=Path)
     parser.add_argument("--overwrite", action="store_true")
@@ -105,9 +105,9 @@ def main() -> None:
         framework = args.framework or "rsl_rl"
 
     if framework == "rsl_rl":
-        require_rsl_runtime()
+        check_rsl_rl_installed()
     else:
-        require_sb3_runtime()
+        check_sb3_installed()
 
     robot = resolve_reach_robot(
         args.robot,
@@ -119,13 +119,13 @@ def main() -> None:
     max_iterations = int(
         args.max_iterations if args.max_iterations is not None else recipe["train"]["runner"]["max_iterations"]
     )
-    runtime_config = load_runtime_config(robot, task="reach", config_path=args.runtime_config)
-    backend = resolve_reach_backend(args.backend, runtime_config)
-    exp_name = args.exp_name or f"{runtime_config.robot.robot_name}-reach"
+    robot_config = load_robot_config(robot, task="reach", config_path=args.robot_config)
+    backend = resolve_reach_backend(args.backend, robot_config)
+    exp_name = args.exp_name or f"{robot_config.robot.robot_name}-reach"
     env_cfg, reward_cfg, robot_cfg = build_reach_task_configs(
         robot,
         recipe_path=args.recipe,
-        runtime_config_path=args.runtime_config,
+        robot_config_path=args.robot_config,
     )
     env_cfg["num_envs"] = num_envs
     performance_mode = bool(recipe["environment"].get("genesis_performance_mode", False))
@@ -162,10 +162,10 @@ def main() -> None:
                 args.resume.parent / "config.yaml",
                 map_location="cpu",
                 expected_task="reach",
-                expected_robot_key=runtime_config.robot.key,
-                expected_runtime_env=env_cfg,
+                expected_robot_key=robot_config.robot.key,
+                expected_env=env_cfg,
                 expected_action_contract=EXECUTOR_ACTION_CONTRACT,
-                runtime_env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
+                env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
                 task_validator=validate_reach_checkpoint_contract,
             )
         else:
@@ -173,11 +173,11 @@ def main() -> None:
                 args.resume,
                 args.resume.parent / "config.yaml",
                 expected_task="reach",
-                expected_robot_key=runtime_config.robot.key,
-                expected_runtime_env=env_cfg,
+                expected_robot_key=robot_config.robot.key,
+                expected_env=env_cfg,
                 expected_framework="sb3",
                 expected_action_contract=EXECUTOR_ACTION_CONTRACT,
-                runtime_env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
+                env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
                 task_validator=validate_reach_checkpoint_contract,
             )
             resume_algo = (resume_meta.algorithm or str(resume_config["train"].get("algorithm", "PPO"))).strip().upper()
@@ -199,7 +199,7 @@ def main() -> None:
     write_training_config(
         log_dir / "config.yaml",
         task="reach",
-        robot_key=runtime_config.robot.key,
+        robot_key=robot_config.robot.key,
         env=env_cfg,
         reward=reward_cfg,
         robot=robot_cfg,
@@ -209,7 +209,7 @@ def main() -> None:
     asset_locator = discover_asset_locator()
     metadata_sources = list(
         dict.fromkeys(
-            path.resolve() for path in [args.recipe, *resolve_runtime_config_sources(runtime_config, asset_locator)]
+            path.resolve() for path in [args.recipe, *resolve_robot_config_sources(robot_config, asset_locator)]
         )
     )
     write_run_metadata(
@@ -305,10 +305,10 @@ def main() -> None:
                         env=vec_env,
                         device=gs.device,
                         expected_task="reach",
-                        expected_robot_key=runtime_config.robot.key,
-                        expected_runtime_env=env_cfg,
+                        expected_robot_key=robot_config.robot.key,
+                        expected_env=env_cfg,
                         expected_action_contract=EXECUTOR_ACTION_CONTRACT,
-                        runtime_env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
+                        env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
                         task_validator=validate_reach_checkpoint_contract,
                     )
                     if vec_norm is not None and vec_stats is not None:

@@ -21,7 +21,7 @@ import imageio.v2 as imageio
 import numpy as np
 import torch
 from numpy.typing import NDArray
-from ufactory.config import load_runtime_config
+from ufactory.config import load_robot_config
 from ufactory.kinematics.orientation import quat_wxyz_to_rotation, wrap_angle_deg
 from ufactory.manipulation.packaging.scene import (
     BLOCK_COLOR,
@@ -31,7 +31,7 @@ from ufactory.manipulation.packaging.scene import (
     TABLE_TOP_COLOR,
     color_rough,
 )
-from ufactory.robots.runtime import get_robot_runtime_profile
+from ufactory.robots.params import get_robot_params
 from ufactory.simulation import (
     JointServoDrive,
     add_contact_force_sensor,
@@ -66,7 +66,7 @@ from examples.rl.sim2real_pick_place.box_geometry import (
     solve_ik_dls,
     solve_symmetric_aligned_ik,
 )
-from examples.rl.sim2real_pick_place.gripper_profile import DEFAULT_GRIPPER, SUPPORTED_GRIPPERS, get_gripper_spec
+from examples.rl.sim2real_pick_place.gripper_spec import DEFAULT_GRIPPER, SUPPORTED_GRIPPERS, get_gripper_spec
 
 FloatArray = NDArray[np.float64]
 
@@ -424,7 +424,7 @@ def run_closed_loop(out_dir: Path, *, show_viewer: bool = False, gripper: str = 
 
     grip_spec = get_gripper_spec(gripper)
     out_dir.mkdir(parents=True, exist_ok=True)
-    config = load_runtime_config("xarm6", gripper=grip_spec.name, task="packaging_showcase")
+    config = load_robot_config("xarm6", gripper=grip_spec.name, task="packaging_showcase")
     spec = BoxTaskSpec.from_packaging_yaml()
     urdf_path = compose_calibrated_urdf(DEFAULT_EXPECTED_SN, gripper=grip_spec.name)
     dt_s = 1.0 / float(config.simulation.rate_hz)
@@ -536,7 +536,7 @@ def run_closed_loop(out_dir: Path, *, show_viewer: bool = False, gripper: str = 
     arm_dof_idx = [robot.get_joint(n).dofs_idx_local[0] for n in JOINT_NAMES_6]
     open_drive = grip_spec.gap_m_to_sim_drive(0.084)
 
-    JointServoDrive.configure_entity(robot, arm_dof_idx, runtime_profile=config)
+    JointServoDrive.configure_entity(robot, arm_dof_idx, robot_params=config)
     left_finger.set_friction(float(FINGER_FRICTION_MU))
     right_finger.set_friction(float(FINGER_FRICTION_MU))
     if grip_spec.name == "gripper_g2":
@@ -547,7 +547,7 @@ def run_closed_loop(out_dir: Path, *, show_viewer: bool = False, gripper: str = 
         _, grip_dof_idx = configure_robotiq_drive(
             robot, grip_spec.name, damping=config.gripper.damping, frictionloss=config.gripper.frictionloss
         )
-    grip_mults = gripper_dof_multipliers(get_robot_runtime_profile("xarm6", gripper=grip_spec.name).gripper)
+    grip_mults = gripper_dof_multipliers(get_robot_params("xarm6", gripper=grip_spec.name).gripper)
     cube.set_friction(float(OBJ_FRICTION))
     cube.set_links_mass(torch.tensor([spec.cube_mass_kg], device=gs.device, dtype=gs.tc_float))
 
@@ -558,7 +558,7 @@ def run_closed_loop(out_dir: Path, *, show_viewer: bool = False, gripper: str = 
             robot, left_finger, right_finger, variant=grip_spec.name, initial_position_mm=84.0, axis_link=link6
         )
     )
-    arm_servo = JointServoDrive.from_runtime_profile(config, enable_delay=False, enable_integral=True)
+    arm_servo = JointServoDrive.from_robot_params(config, enable_delay=False, enable_integral=True)
 
     grasp_be = build_collision_backend(
         urdf_path,

@@ -50,7 +50,7 @@ from ufactory.safety.cartesian import (
     clamp_blend_radius_m as clamp_blend_radius_m,
 )
 
-from examples.rl.sim2real_pick_place.gripper_profile import (
+from examples.rl.sim2real_pick_place.gripper_spec import (
     DEFAULT_GRIPPER,
     get_gripper_spec,
 )
@@ -62,7 +62,7 @@ DEFAULT_IP: str | None = None
 DEFAULT_EXPECTED_SN: str | None = None
 DEFAULT_CAMERA_SN: str | None = None
 DEFAULT_KINEMATICS_YAML: Path | None = None
-DEFAULT_PACKAGING_YAML = _ASSET_LOCATOR.require("assets/configs/runtime/tasks/packaging_showcase.yaml")
+DEFAULT_PACKAGING_YAML = _ASSET_LOCATOR.require("assets/configs/tasks/packaging_showcase.yaml")
 
 JOINT_NAMES_6: tuple[str, ...] = ("joint1", "joint2", "joint3", "joint4", "joint5", "joint6")
 
@@ -802,7 +802,7 @@ def verify_live_d435_calibration(
     expected_camera_sn: str | None = None,
 ) -> None:
     """Confirm an opened camera reports D435 and matches the bound calibration / expected serial."""
-    get_profile = getattr(cam, "get_calibration_profile", None)
+    get_profile = getattr(cam, "get_calibration", None)
     if not callable(get_profile):
         return
     live_prof = get_profile()

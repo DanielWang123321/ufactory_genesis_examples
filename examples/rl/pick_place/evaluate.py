@@ -12,17 +12,17 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
-from .runtime import (
+from .env_setup import (
     DEFAULT_RECIPE,
     PICK_PLACE_FRAMEWORKS,
-    configure_runtime,
+    check_rsl_rl_installed,
+    check_sb3_installed,
     require_backend,
     require_checkpoint,
-    require_rsl_runtime,
-    require_sb3_runtime,
+    setup_training_env,
 )
 
-configure_runtime()
+setup_training_env()
 
 import genesis as gs
 import numpy as np
@@ -38,7 +38,7 @@ from .config import (
     PICK_PLACE_RL_ROBOTS,
     PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
     build_pick_place_task_configs,
-    load_pick_place_rl_runtime_config,
+    load_pick_place_rl_robot_config,
     validate_pick_place_checkpoint_contract,
 )
 from .env import SUBSTEPS, XArm6PickPlaceEnv
@@ -197,7 +197,7 @@ def main() -> None:
     )
     parser.add_argument("--robot", default="xarm6", choices=PICK_PLACE_RL_ROBOTS)
     parser.add_argument("--recipe", type=Path, default=DEFAULT_RECIPE)
-    parser.add_argument("--runtime-config", type=Path)
+    parser.add_argument("--robot-config", type=Path)
     parser.add_argument("-B", "--num-envs", type=int, default=32)
     parser.add_argument("--episodes", type=int, default=64)
     parser.add_argument("--seed", type=int, default=17000)
@@ -220,12 +220,12 @@ def main() -> None:
     if args.max_press_mm < 0 or (args.min_success_rate is not None and not 0 <= args.min_success_rate <= 1):
         parser.error("require --max-press-mm >= 0 and --min-success-rate in [0, 1]")
 
-    runtime_config = load_pick_place_rl_runtime_config(args.robot, config_path=args.runtime_config)
+    robot_config = load_pick_place_rl_robot_config(args.robot, config_path=args.robot_config)
     torch.set_num_threads(4)
     expected_env, expected_reward, expected_robot = build_pick_place_task_configs(
         args.robot,
         recipe_path=args.recipe,
-        runtime_config_path=args.runtime_config,
+        robot_config_path=args.robot_config,
     )
 
     loaded_state = None
@@ -239,27 +239,27 @@ def main() -> None:
         if args.framework is not None and args.framework != framework:
             parser.error(f"--framework {args.framework} does not match checkpoint framework {framework}")
         if framework == "rsl_rl":
-            require_rsl_runtime()
+            check_rsl_rl_installed()
             loaded_state, artifact, meta = validate_and_load_rsl_checkpoint(
                 checkpoint,
                 config_path,
                 map_location="cpu",
                 expected_task="pick_place",
-                expected_robot_key=runtime_config.robot.key,
-                expected_runtime_env=expected_env,
-                runtime_env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
+                expected_robot_key=robot_config.robot.key,
+                expected_env=expected_env,
+                env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
                 task_validator=validate_pick_place_checkpoint_contract,
             )
         else:
-            require_sb3_runtime()
+            check_sb3_installed()
             artifact, meta = validate_checkpoint_artifacts(
                 checkpoint,
                 config_path,
                 expected_task="pick_place",
-                expected_robot_key=runtime_config.robot.key,
-                expected_runtime_env=expected_env,
+                expected_robot_key=robot_config.robot.key,
+                expected_env=expected_env,
                 expected_framework="sb3",
-                runtime_env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
+                env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
                 task_validator=validate_pick_place_checkpoint_contract,
             )
         env_cfg = deepcopy(artifact["env"])
@@ -326,9 +326,9 @@ def main() -> None:
             env=None,
             device=gs.device,
             expected_task="pick_place",
-            expected_robot_key=runtime_config.robot.key,
-            expected_runtime_env=expected_env,
-            runtime_env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
+            expected_robot_key=robot_config.robot.key,
+            expected_env=expected_env,
+            env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
             task_validator=validate_pick_place_checkpoint_contract,
         )
         policy = sb3_inference_policy(model, device=gs.device, vec_normalize=vec_stats, deterministic=True)

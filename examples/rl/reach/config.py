@@ -8,7 +8,7 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
-from ufactory.config import load_runtime_config
+from ufactory.config import load_robot_config
 from ufactory.robots.paths import robot_urdf
 from ufactory.robots.registry import robot_cli_choices
 from ufactory.training import ArtifactError, CheckpointMeta, load_training_recipe
@@ -73,13 +73,13 @@ def build_reach_task_configs(
     robot: str,
     *,
     recipe_path: str | Path,
-    runtime_config_path: str | Path | None = None,
+    robot_config_path: str | Path | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     """Resolve the bare-arm reach task for any supported UFACTORY robot."""
 
     if robot not in REACH_RL_ROBOTS:
         raise ValueError(f"unsupported reach RL robot {robot!r}; expected one of {REACH_RL_ROBOTS}")
-    config = load_runtime_config(robot, task="reach", config_path=runtime_config_path)
+    config = load_robot_config(robot, task="reach", config_path=robot_config_path)
     params = config.task.parameters
     if float(params["success_distance_m"]) != REACH_SUCCESS_DISTANCE_M:
         raise ValueError("reach success_distance_m must be 0.005 (5 mm)")
@@ -139,7 +139,7 @@ def build_reach_task_configs(
         "kv": list(config.arm.kv),
         "force_lower": list(config.arm.force_lower_nm),
         "force_upper": list(config.arm.force_upper_nm),
-        "dynamics_profile": config.arm.dynamics_profile,
+        "dynamics_mode": config.arm.dynamics_mode,
     }
     if joint_dyn is not None:
         robot_cfg["armature"] = list(joint_dyn.armature)

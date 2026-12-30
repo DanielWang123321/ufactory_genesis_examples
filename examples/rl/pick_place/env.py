@@ -13,11 +13,11 @@ from ufactory.control.dynamics_chain import ArmDynamicsChain
 from ufactory.dynamics.poses import parse_joint_limits
 from ufactory.grippers.g2 import g2_gripper_defaults
 from ufactory.kinematics.orientation import GRIPPER_DOWN_QUAT_XYZW
+from ufactory.robots.params import get_robot_params
 from ufactory.robots.paths import robot_urdf, robot_visual_glb_urdf
-from ufactory.robots.registry import get_robot_profile, joint_names
-from ufactory.robots.runtime import get_robot_runtime_profile
+from ufactory.robots.registry import get_robot_model, joint_names
 from ufactory.simulation import (
-    G2_PHYSICS_PROFILE,
+    G2_PHYSICS_MODEL,
     JointServoDrive,
     add_contact_force_sensor,
     add_contact_sensor,
@@ -148,10 +148,10 @@ class XArm6PickPlaceEnv:
         self.high_fidelity = bool(high_fidelity or env_cfg.get("high_fidelity", False))
         self.total_env_steps = 0
 
-        self.physics_profile = str(env_cfg.get("physics_profile", G2_PHYSICS_PROFILE))
-        if self.physics_profile != G2_PHYSICS_PROFILE:
+        self.physics_model = str(env_cfg.get("physics_model", G2_PHYSICS_MODEL))
+        if self.physics_model != G2_PHYSICS_MODEL:
             raise ValueError(
-                f"xArm6 G2 pick-place requires physics_profile={G2_PHYSICS_PROFILE!r}, got {self.physics_profile!r}"
+                f"xArm6 G2 pick-place requires physics_model={G2_PHYSICS_MODEL!r}, got {self.physics_model!r}"
             )
 
         self.ctrl_dt = float(env_cfg.get("ctrl_dt", DT))
@@ -323,7 +323,7 @@ class XArm6PickPlaceEnv:
         self.left_finger_link.set_friction(1.2)
         self.right_finger_link.set_friction(1.2)
 
-        profile = get_robot_profile(PICK_PLACE_ROBOT)
+        profile = get_robot_model(PICK_PLACE_ROBOT)
         joint_map = {j.name.split("/")[-1]: j for j in self.robot.joints}
         self.arm_dof_idx = [joint_map[n].dofs_idx_local[0] for n in joint_names(profile)]
         setup_arm_pd(self.robot, self.arm_dof_idx, profile)
@@ -386,8 +386,8 @@ class XArm6PickPlaceEnv:
         self.fixed_spawns: torch.Tensor | None = None
         self.fixed_cursor = 0
         self.extras: dict[str, Any] = {}
-        self.arm_servo = JointServoDrive.from_runtime_profile(
-            get_robot_runtime_profile(PICK_PLACE_ROBOT),
+        self.arm_servo = JointServoDrive.from_robot_params(
+            get_robot_params(PICK_PLACE_ROBOT),
             enable_delay=True,
             enable_integral=True,
             integral_time_s=0.08,

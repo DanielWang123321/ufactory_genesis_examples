@@ -244,14 +244,14 @@ def test_init_config_accepts_5_6_7_dof_and_rejects_mismatch(monkeypatch, dof: in
 
 
 def test_reach_env_steps_joint_servo_and_roundtrips_integral_state() -> None:
-    from ufactory.robots.runtime import get_robot_runtime_profile
+    from ufactory.robots.params import get_robot_params
     from ufactory.simulation import JointServoDrive
 
     env = make_env(count=2)
     servo_calls: list[tuple[torch.Tensor, torch.Tensor]] = []
     env.robot.control_dofs_position_velocity = lambda pos, vel, _idx: servo_calls.append((pos.clone(), vel.clone()))
-    rt = get_robot_runtime_profile("xarm6_1305")
-    env.arm_servo = JointServoDrive.from_runtime_profile(
+    rt = get_robot_params("xarm6_1305")
+    env.arm_servo = JointServoDrive.from_robot_params(
         rt,
         enable_delay=True,
         enable_integral=True,
@@ -350,7 +350,7 @@ def test_resolve_reach_robot_prefers_cli_then_config_yaml_then_default(tmp_path)
     from ufactory.training import write_training_config
 
     from examples.rl.reach.config import build_reach_task_configs
-    from examples.rl.reach.runtime import DEFAULT_RECIPE, resolve_reach_robot
+    from examples.rl.reach.env_setup import DEFAULT_RECIPE, resolve_reach_robot
 
     config_path = tmp_path / "config.yaml"
     assert resolve_reach_robot(None, config_path) == "xarm6"
@@ -563,7 +563,7 @@ def _write_dummy_reach_checkpoint(directory: Path) -> Path:
     )
 
     from examples.rl.reach.config import build_reach_task_configs
-    from examples.rl.reach.runtime import DEFAULT_RECIPE
+    from examples.rl.reach.env_setup import DEFAULT_RECIPE
 
     env_cfg, reward_cfg, robot_cfg = build_reach_task_configs("xarm6", recipe_path=DEFAULT_RECIPE)
     config_path = directory / "config.yaml"
@@ -594,7 +594,7 @@ class _StopAfterInit(RuntimeError):
 @pytest.mark.parametrize("backend", ["cpu", "cuda", "amdgpu", "metal"])
 def test_reach_cli_entries_forward_selected_backend_to_gs_init(entry, backend, tmp_path, monkeypatch):
     pytest.importorskip("rsl_rl")
-    from examples.rl.reach.runtime import reach_backend_constant
+    from examples.rl.reach.env_setup import reach_backend_constant
 
     module = import_module("examples.rl.reach." + entry)
     recorded = {}
@@ -785,12 +785,12 @@ def test_set_viewer_save_directory_sets_window_save_directory(tmp_path) -> None:
     assert window._save_directory == str(tmp_path / "modern")
 
 
-def test_servo_runtime_profile_for_robot_cfg_matches_gains() -> None:
+def test_servo_robot_params_for_robot_cfg_matches_gains() -> None:
     pytest.importorskip("torch")
     pytest.importorskip("genesis")
     from ufactory.simulation import JointServoDrive
 
-    from examples.rl.reach.env import _servo_runtime_profile_for_robot_cfg
+    from examples.rl.reach.env import _servo_robot_params_for_robot_cfg
 
     default_cfg = {
         "kp": [3000.0, 3000.0, 2000.0, 40.0, 80.0, 40.0],
@@ -798,17 +798,15 @@ def test_servo_runtime_profile_for_robot_cfg_matches_gains() -> None:
         "force_lower": [-81.6, -81.6, -30.6, -1.364505, -3.274812, -1.364505],
         "force_upper": [81.6, 81.6, 30.6, 1.364505, 3.274812, 1.364505],
     }
-    aligned = _servo_runtime_profile_for_robot_cfg("lite6", default_cfg)
+    aligned = _servo_robot_params_for_robot_cfg("lite6", default_cfg)
     assert aligned.arm.kp == pytest.approx(default_cfg["kp"])
     assert aligned.arm.kv == pytest.approx(default_cfg["kv"])
-    servo = JointServoDrive.from_runtime_profile(aligned, enable_delay=True, enable_integral=True, device="cpu")
+    servo = JointServoDrive.from_robot_params(aligned, enable_delay=True, enable_integral=True, device="cpu")
     assert servo.kp.tolist() == pytest.approx(default_cfg["kp"])
     assert servo.kv.tolist() == pytest.approx(default_cfg["kv"])
 
     custom_cfg = dict(default_cfg, kv=[250.0, 250.0, 180.0, 3.0, 6.0, 3.0])
-    overridden = _servo_runtime_profile_for_robot_cfg("lite6", custom_cfg)
+    overridden = _servo_robot_params_for_robot_cfg("lite6", custom_cfg)
     assert overridden.arm.kv == pytest.approx(custom_cfg["kv"])
-    servo_custom = JointServoDrive.from_runtime_profile(
-        overridden, enable_delay=True, enable_integral=True, device="cpu"
-    )
+    servo_custom = JointServoDrive.from_robot_params(overridden, enable_delay=True, enable_integral=True, device="cpu")
     assert servo_custom.kv.tolist() == pytest.approx(custom_cfg["kv"])

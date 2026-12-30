@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from ufactory.config import ConfigError, load_runtime_config
+from ufactory.config import ConfigError, load_robot_config
 from ufactory.robots import robot_urdf
 from ufactory.simulation.bio_g2_adapter import axis_rotation, origin_transform
 from ufactory.training import (
@@ -111,7 +111,7 @@ def test_reach_runtime_config_uses_the_bare_arm_and_target_box(
     lower: tuple[float, float, float],
     upper: tuple[float, float, float],
 ) -> None:
-    config = load_runtime_config(robot, task="reach")
+    config = load_robot_config(robot, task="reach")
     assert config.robot.key == canonical
     assert config.robot.urdf == urdf
     assert config.gripper is None
@@ -122,7 +122,7 @@ def test_reach_runtime_config_uses_the_bare_arm_and_target_box(
     assert config.task.parameters["success_distance_m"] == pytest.approx(0.005)
     assert config.task.parameters["target_position_lower_m"] == lower
     assert config.task.parameters["target_position_upper_m"] == upper
-    assert f"assets/configs/runtime/tasks/robots/{canonical}_reach.yaml" in config.sources
+    assert f"assets/configs/tasks/robots/{canonical}_reach.yaml" in config.sources
     ee_pose = _urdf_ee_transform(
         robot_urdf(config.robot.key, config.robot.urdf),
         config.robot.joint_names,
@@ -211,7 +211,7 @@ def test_reach_rejects_non_5mm_success_distance(tmp_path: Path, distance: float)
     override_yaml = tmp_path / "runtime.yaml"
     override_yaml.write_text(f"format_version: 1\ntask:\n  parameters:\n    success_distance_m: {distance}\n")
     with pytest.raises(ValueError, match="success_distance_m must be 0.005"):
-        build_reach_task_configs("xarm6", recipe_path=RECIPE, runtime_config_path=override_yaml)
+        build_reach_task_configs("xarm6", recipe_path=RECIPE, robot_config_path=override_yaml)
 
 
 def test_legacy_reach_checkpoint_requests_retraining(tmp_path: Path) -> None:
@@ -235,8 +235,8 @@ def test_legacy_reach_checkpoint_requests_retraining(tmp_path: Path) -> None:
             checkpoint,
             config,
             expected_task="reach",
-            expected_runtime_env=env,
-            runtime_env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
+            expected_env=env,
+            env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
             task_validator=validate_reach_checkpoint_contract,
         )
 
@@ -292,16 +292,16 @@ def test_invalid_reach_parameters_are_rejected(tmp_path: Path, text: str, match:
     path = tmp_path / "bad.yaml"
     path.write_text(text, encoding="utf-8")
     with pytest.raises(ConfigError, match=match):
-        load_runtime_config("xarm6", task="reach", config_path=path)
+        load_robot_config("xarm6", task="reach", config_path=path)
 
 
 def test_reach_checkpoint_is_decoupled_from_gripper_and_global_runtime_hash(tmp_path: Path) -> None:
     torch = pytest.importorskip("torch")
-    base_reach = load_runtime_config("xarm6", task="reach")
+    base_reach = load_robot_config("xarm6", task="reach")
     assert base_reach.gripper is None
     assert not any("grippers/" in src for src in base_reach.sources)
     with pytest.raises(ConfigError, match="reach task does not support gripper"):
-        load_runtime_config("xarm6", task="reach", overrides={"gripper.kp": 99.0})
+        load_robot_config("xarm6", task="reach", overrides={"gripper.kp": 99.0})
 
     env, reward, robot = build_reach_task_configs("xarm6", recipe_path=RECIPE)
     saved_env = dict(env, runtime_config_sha256="legacy_global_hash_before_g2_recalibration")
@@ -321,8 +321,8 @@ def test_reach_checkpoint_is_decoupled_from_gripper_and_global_runtime_hash(tmp_
         config,
         expected_task="reach",
         expected_robot_key="xarm6_1305",
-        expected_runtime_env=env,
-        runtime_env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
+        expected_env=env,
+        env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
         task_validator=validate_reach_checkpoint_contract,
     )
     assert validated_cfg["task"] == "reach"
@@ -360,8 +360,8 @@ def test_legacy_32_substep_reach_checkpoint_requires_explicit_override(tmp_path:
             legacy_50hz_cfg,
             expected_task="reach",
             expected_robot_key="xarm6_1305",
-            expected_runtime_env=default_env,
-            runtime_env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
+            expected_env=default_env,
+            env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
             task_validator=validate_reach_checkpoint_contract,
         )
 
@@ -390,8 +390,8 @@ def test_legacy_32_substep_reach_checkpoint_requires_explicit_override(tmp_path:
             config,
             expected_task="reach",
             expected_robot_key="xarm6_1305",
-            expected_runtime_env=default_env,
-            runtime_env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
+            expected_env=default_env,
+            env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
             task_validator=validate_reach_checkpoint_contract,
         )
 
@@ -403,15 +403,15 @@ def test_legacy_32_substep_reach_checkpoint_requires_explicit_override(tmp_path:
     legacy_expected_env, _, _ = build_reach_task_configs(
         "xarm6",
         recipe_path=RECIPE,
-        runtime_config_path=override_yaml,
+        robot_config_path=override_yaml,
     )
     validated_cfg, _ = validate_checkpoint_artifacts(
         checkpoint,
         config,
         expected_task="reach",
         expected_robot_key="xarm6_1305",
-        expected_runtime_env=legacy_expected_env,
-        runtime_env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
+        expected_env=legacy_expected_env,
+        env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
         task_validator=validate_reach_checkpoint_contract,
     )
     assert validated_cfg["env"]["substeps"] == 32
@@ -420,19 +420,19 @@ def test_legacy_32_substep_reach_checkpoint_requires_explicit_override(tmp_path:
 def test_reach_rejects_mismatched_action_contract_and_writes_run_metadata(tmp_path: Path) -> None:
     import json
 
-    from ufactory.config import resolve_runtime_config_sources
+    from ufactory.config import resolve_robot_config_sources
     from ufactory.training import write_run_metadata
 
     from examples.rl.reach.config import REACH_ACTION_CONTRACT
 
     override_yaml = tmp_path / "custom_runtime.yaml"
     override_yaml.write_text("format_version: 1\ntask:\n  parameters:\n    episode_length_s: 0.16\n", encoding="utf-8")
-    rt_cfg = load_runtime_config("xarm6", task="reach", config_path=override_yaml)
-    resolved_sources = resolve_runtime_config_sources(rt_cfg)
+    rt_cfg = load_robot_config("xarm6", task="reach", config_path=override_yaml)
+    resolved_sources = resolve_robot_config_sources(rt_cfg)
     assert override_yaml.resolve() in resolved_sources
 
     env_cfg, reward_cfg, robot_cfg = build_reach_task_configs(
-        "xarm6", recipe_path=RECIPE, runtime_config_path=override_yaml
+        "xarm6", recipe_path=RECIPE, robot_config_path=override_yaml
     )
     cfg_path = tmp_path / "config.yaml"
     write_training_config(
@@ -459,8 +459,8 @@ def test_reach_rejects_mismatched_action_contract_and_writes_run_metadata(tmp_pa
             cfg_path,
             expected_task="reach",
             expected_robot_key="xarm6_1305",
-            expected_runtime_env=env_cfg,
-            runtime_env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
+            expected_env=env_cfg,
+            env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
             task_validator=validate_reach_checkpoint_contract,
         )
 
@@ -474,9 +474,9 @@ def test_reach_rejects_mismatched_action_contract_and_writes_run_metadata(tmp_pa
         cfg_path,
         expected_task="reach",
         expected_robot_key="xarm6_1305",
-        expected_runtime_env=env_cfg,
+        expected_env=env_cfg,
         expected_action_contract=REACH_ACTION_CONTRACT,
-        runtime_env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
+        env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
         task_validator=validate_reach_checkpoint_contract,
     )
     assert meta.executor_action_contract == REACH_ACTION_CONTRACT

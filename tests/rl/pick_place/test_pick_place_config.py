@@ -6,13 +6,13 @@ from pathlib import Path
 
 import pytest
 import yaml
-from ufactory.config import load_runtime_config, runtime_config_dict
+from ufactory.config import load_robot_config, robot_config_dict
 from ufactory.training import load_training_recipe
 
 from examples.rl.pick_place.config import (
     PICK_PLACE_RL_NOSLIP_ITERATIONS,
     build_pick_place_task_configs,
-    load_pick_place_rl_runtime_config,
+    load_pick_place_rl_robot_config,
     validate_pick_place_contact_force_sensor_config,
 )
 
@@ -27,10 +27,10 @@ def test_pick_place_matches_resolved_runtime_config() -> None:
     pytest.importorskip("trimesh")
     grasp_env, _reward, _robot = build_pick_place_task_configs("xarm6", recipe_path=GRASP_RECIPE)
 
-    rl_config = load_pick_place_rl_runtime_config("xarm6")
+    rl_config = load_pick_place_rl_robot_config("xarm6")
     assert grasp_env["noslip_iterations"] == rl_config.simulation.noslip_iterations == PICK_PLACE_RL_NOSLIP_ITERATIONS
-    assert runtime_config_dict(rl_config, include_sources=False) == runtime_config_dict(
-        load_runtime_config("xarm6", task="pick_place"), include_sources=False
+    assert robot_config_dict(rl_config, include_sources=False) == robot_config_dict(
+        load_robot_config("xarm6", task="pick_place"), include_sources=False
     )
     assert grasp_env["num_obs"] == 70
     assert grasp_env["num_actions"] == 4
@@ -62,7 +62,7 @@ def test_pick_place_rejects_unused_runtime_overrides(tmp_path: Path, override: d
     path = tmp_path / "runtime.yaml"
     path.write_text(_yaml({"format_version": 1, **override}), encoding="utf-8")
     with pytest.raises(ValueError, match="unsupported pick-place RL runtime override"):
-        load_pick_place_rl_runtime_config("xarm6", config_path=path)
+        load_pick_place_rl_robot_config("xarm6", config_path=path)
 
 
 @pytest.mark.parametrize(
@@ -91,7 +91,7 @@ def test_pick_place_supported_overrides_reach_the_environment(tmp_path: Path) ->
         ),
         encoding="utf-8",
     )
-    env, _, robot = build_pick_place_task_configs("xarm6", recipe_path=GRASP_RECIPE, runtime_config_path=path)
+    env, _, robot = build_pick_place_task_configs("xarm6", recipe_path=GRASP_RECIPE, robot_config_path=path)
     assert env["obj_mass_kg"] == 0.02
     assert env["workspace_upper"] == [0.6, 0.35, 0.55]
     assert env["g2"] == {"speed_percent": 90, "force_percent": 80}
@@ -250,17 +250,17 @@ def test_pick_place_run_metadata_records_fields_and_sources(tmp_path: Path) -> N
 
 
 def test_pick_place_run_metadata_sources_include_custom_recipe_and_runtime_sources(tmp_path: Path) -> None:
-    from ufactory.config import discover_asset_locator, resolve_runtime_config_sources
+    from ufactory.config import discover_asset_locator, resolve_robot_config_sources
 
     from examples.rl.pick_place.train import _run_metadata_sources
 
     custom_recipe = tmp_path / "custom_recipe.yaml"
     custom_recipe.write_text(GRASP_RECIPE.read_text(encoding="utf-8"), encoding="utf-8")
-    runtime_cfg = load_pick_place_rl_runtime_config("xarm6")
+    runtime_cfg = load_pick_place_rl_robot_config("xarm6")
     sources = _run_metadata_sources(
         recipe_path=custom_recipe,
-        runtime_config=runtime_cfg,
+        robot_config=runtime_cfg,
     )
     assert custom_recipe.resolve() in sources
-    for rt_src in resolve_runtime_config_sources(runtime_cfg, discover_asset_locator()):
+    for rt_src in resolve_robot_config_sources(runtime_cfg, discover_asset_locator()):
         assert rt_src.resolve() in sources

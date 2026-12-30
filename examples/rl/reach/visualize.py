@@ -12,32 +12,32 @@ import copy
 from pathlib import Path
 from typing import Any
 
-from .runtime import (
+from .env_setup import (
     DEFAULT_RECIPE,
     REACH_BACKENDS,
     REACH_FRAMEWORKS,
-    configure_runtime,
+    check_rsl_rl_installed,
+    check_sb3_installed,
     patch_pyglet_screen,
     reach_backend_constant,
     require_backend,
     require_checkpoint,
-    require_rsl_runtime,
-    require_sb3_runtime,
     resolve_reach_backend,
     resolve_reach_robot,
+    setup_training_env,
 )
 
 # GLX is only for the interactive command. Importing this module from tests must
 # leave the headless platform alone, or later Genesis teardowns lose the context.
 if __name__ == "__main__":
-    configure_runtime(viewer=True)
+    setup_training_env(viewer=True)
 else:
-    configure_runtime()
+    setup_training_env()
     patch_pyglet_screen()
 
 import genesis as gs
 import torch
-from ufactory.config import load_runtime_config
+from ufactory.config import load_robot_config
 from ufactory.robots.paths import robot_visual_glb_urdf
 from ufactory.simulation.compat import require_genesis_runtime
 from ufactory.training import (
@@ -65,7 +65,7 @@ def main() -> None:
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--robot", default=None, choices=REACH_RL_ROBOTS)
     parser.add_argument("--recipe", type=Path, default=DEFAULT_RECIPE)
-    parser.add_argument("--runtime-config", type=Path)
+    parser.add_argument("--robot-config", type=Path)
     parser.add_argument("-b", "--num-envs", type=int, default=1, help="parallel environments shown in the viewer")
     parser.add_argument("--seed", type=int, default=17002)
     parser.add_argument(
@@ -90,14 +90,14 @@ def main() -> None:
     if args.framework is not None and args.framework != framework:
         parser.error(f"--framework {args.framework} does not match checkpoint framework {framework}")
     if framework == "rsl_rl":
-        require_rsl_runtime()
+        check_rsl_rl_installed()
     else:
-        require_sb3_runtime()
+        check_sb3_installed()
     robot = resolve_reach_robot(args.robot, config_path)
-    runtime_config = load_runtime_config(robot, task="reach", config_path=args.runtime_config)
-    backend = resolve_reach_backend(args.backend, runtime_config)
+    robot_config = load_robot_config(robot, task="reach", config_path=args.robot_config)
+    backend = resolve_reach_backend(args.backend, robot_config)
     expected_env, _reward, robot_cfg = build_reach_task_configs(
-        robot, recipe_path=args.recipe, runtime_config_path=args.runtime_config
+        robot, recipe_path=args.recipe, robot_config_path=args.robot_config
     )
     if framework == "rsl_rl":
         _loaded, artifact, _meta = validate_and_load_rsl_checkpoint(
@@ -105,10 +105,10 @@ def main() -> None:
             config_path,
             map_location="cpu",
             expected_task="reach",
-            expected_robot_key=runtime_config.robot.key,
-            expected_runtime_env=expected_env,
+            expected_robot_key=robot_config.robot.key,
+            expected_env=expected_env,
             expected_action_contract=REACH_ACTION_CONTRACT,
-            runtime_env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
+            env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
             task_validator=validate_reach_checkpoint_contract,
         )
     else:
@@ -117,16 +117,16 @@ def main() -> None:
             checkpoint,
             config_path,
             expected_task="reach",
-            expected_robot_key=runtime_config.robot.key,
-            expected_runtime_env=expected_env,
+            expected_robot_key=robot_config.robot.key,
+            expected_env=expected_env,
             expected_framework="sb3",
             expected_action_contract=REACH_ACTION_CONTRACT,
-            runtime_env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
+            env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
             task_validator=validate_reach_checkpoint_contract,
         )
     env_cfg = dict(artifact["env"])
     env_cfg["num_envs"] = args.num_envs
-    robot_cfg["urdf_path"] = robot_visual_glb_urdf(runtime_config.robot.key, ft_sensor=runtime_config.robot.ft_sensor)
+    robot_cfg["urdf_path"] = robot_visual_glb_urdf(robot_config.robot.key, ft_sensor=robot_config.robot.ft_sensor)
 
     require_genesis_runtime(gs)
     completed = 0
@@ -173,10 +173,10 @@ def main() -> None:
                     env=None,
                     device=gs.device,
                     expected_task="reach",
-                    expected_robot_key=runtime_config.robot.key,
-                    expected_runtime_env=expected_env,
+                    expected_robot_key=robot_config.robot.key,
+                    expected_env=expected_env,
                     expected_action_contract=REACH_ACTION_CONTRACT,
-                    runtime_env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
+                    env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
                     task_validator=validate_reach_checkpoint_contract,
                 )
                 policy = sb3_inference_policy(model, device=gs.device, vec_normalize=vec_stats, deterministic=True)

@@ -16,7 +16,7 @@ from typing import Any
 
 import torch
 import yaml
-from ufactory.config import load_runtime_config
+from ufactory.config import load_robot_config
 from ufactory.manipulation.packaging.scene import (
     BLOCK_COLOR,
     CARDBOARD_COLOR,
@@ -25,7 +25,7 @@ from ufactory.manipulation.packaging.scene import (
     TABLE_TOP_COLOR,
     color_rough,
 )
-from ufactory.robots.runtime import get_robot_runtime_profile
+from ufactory.robots.params import get_robot_params
 from ufactory.simulation import (
     JointServoDrive,
     add_contact_force_sensor,
@@ -64,7 +64,7 @@ from examples.rl.sim2real_pick_place.box_geometry import (
     gripper_pad_heights_below_link6_m,
     urdf_drive_joint_z_from_link6,
 )
-from examples.rl.sim2real_pick_place.gripper_profile import DEFAULT_GRIPPER, get_gripper_spec
+from examples.rl.sim2real_pick_place.gripper_spec import DEFAULT_GRIPPER, get_gripper_spec
 
 NUM_POLICY_OBS = 33
 NUM_CRITIC_OBS = 52
@@ -148,7 +148,7 @@ class Sim2RealBoxPickPlaceEnv:
         self.dtype = gs.tc_float
         torch.manual_seed(int(seed))
 
-        self.runtime_config = load_runtime_config("xarm6", gripper=self.gripper_name, task="packaging_showcase")
+        self.robot_config = load_robot_config("xarm6", gripper=self.gripper_name, task="packaging_showcase")
         self.box_spec = BoxTaskSpec.from_packaging_yaml()
         self.urdf_path = compose_calibrated_urdf(DEFAULT_EXPECTED_SN, gripper=self.gripper_name)
         self.z_desk_nominal = float(self.cfg.get("z_desk_m", -0.0061))
@@ -310,7 +310,7 @@ class Sim2RealBoxPickPlaceEnv:
                 fov=42,
             )
 
-        apply_collision_geometry_filters(self.robot, self.runtime_config.gripper.excluded_geometry_pairs)
+        apply_collision_geometry_filters(self.robot, self.robot_config.gripper.excluded_geometry_pairs)
         self.left_finger_link = self.robot.get_link(self.gripper_spec.left_finger_link)
         self.right_finger_link = self.robot.get_link(self.gripper_spec.right_finger_link)
         self.ee_link = self.robot.get_link("link6")
@@ -339,24 +339,24 @@ class Sim2RealBoxPickPlaceEnv:
             configure_robotiq_mimic_constraints(self.robot, self.gripper_name)
 
         self.arm_dof_idx = [self.robot.get_joint(n).dofs_idx_local[0] for n in JOINT_NAMES_6]
-        JointServoDrive.configure_entity(self.robot, self.arm_dof_idx, runtime_profile=self.runtime_config)
+        JointServoDrive.configure_entity(self.robot, self.arm_dof_idx, robot_params=self.robot_config)
         self.left_finger_link.set_friction(float(FINGER_FRICTION_MU))
         self.right_finger_link.set_friction(float(FINGER_FRICTION_MU))
         if self.gripper_name == "gripper_g2":
             self.gripper_dof_idx, self.all_gripper_dof_idx = configure_g2_drive(
                 self.robot,
-                damping=float(self.runtime_config.gripper.damping),
-                frictionloss=float(self.runtime_config.gripper.frictionloss),
+                damping=float(self.robot_config.gripper.damping),
+                frictionloss=float(self.robot_config.gripper.frictionloss),
             )
         else:
             self.gripper_dof_idx, self.all_gripper_dof_idx = configure_robotiq_drive(
                 self.robot,
                 self.gripper_name,
-                damping=float(self.runtime_config.gripper.damping),
-                frictionloss=float(self.runtime_config.gripper.frictionloss),
+                damping=float(self.robot_config.gripper.damping),
+                frictionloss=float(self.robot_config.gripper.frictionloss),
             )
         self.grip_dof_idx = self.all_gripper_dof_idx
-        self.grip_mults = gripper_dof_multipliers(get_robot_runtime_profile("xarm6", gripper=self.gripper_name).gripper)
+        self.grip_mults = gripper_dof_multipliers(get_robot_params("xarm6", gripper=self.gripper_name).gripper)
         self.obj.set_friction(1.0)
         self.obj.set_links_mass(
             torch.full((self.num_envs, 1), self.cube_mass_nominal, device=self.device, dtype=self.dtype),
@@ -384,8 +384,8 @@ class Sim2RealBoxPickPlaceEnv:
                 initial_position_mm=self.pre_grasp_gap_m * 1000.0,
             )
         self.g2_controller = self.gripper_controller
-        self.arm_servo = JointServoDrive.from_runtime_profile(
-            self.runtime_config,
+        self.arm_servo = JointServoDrive.from_robot_params(
+            self.robot_config,
             enable_delay=False,
             enable_integral=True,
             num_envs=self.num_envs,

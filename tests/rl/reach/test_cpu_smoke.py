@@ -59,7 +59,7 @@ def test_reach_cpu_train_resume_evaluate_and_gpu_fallback_rejection(tmp_path: Pa
     pytest.importorskip("rsl_rl")
 
     recipe_path, runtime_path = _write_smoke_configs(tmp_path, name="rsl")
-    common = ["--recipe", str(recipe_path), "--runtime-config", str(runtime_path), "-B", "2"]
+    common = ["--recipe", str(recipe_path), "--robot-config", str(runtime_path), "-B", "2"]
 
     train_dir = tmp_path / "train"
     train_res = _run_cpu(
@@ -162,7 +162,7 @@ def test_reach_sb3_cpu_train_resume_evaluate(tmp_path: Path) -> None:
     pytest.importorskip("stable_baselines3")
 
     recipe_path, runtime_path = _write_smoke_configs(tmp_path, name="sb3_ppo")
-    common = ["--recipe", str(recipe_path), "--runtime-config", str(runtime_path), "-B", "2"]
+    common = ["--recipe", str(recipe_path), "--robot-config", str(runtime_path), "-B", "2"]
 
     train_dir = tmp_path / "sb3_train"
     train_res = _run_cpu(
@@ -258,7 +258,7 @@ def test_reach_sb3_sac_cpu_train_resume_evaluate(tmp_path: Path) -> None:
         },
     )
     td3_recipe_path, _ = _write_smoke_configs(tmp_path, name="sb3_td3", sb3_override={"algorithm": "TD3"})
-    common = ["--recipe", str(sac_recipe_path), "--runtime-config", str(runtime_path), "-B", "2"]
+    common = ["--recipe", str(sac_recipe_path), "--robot-config", str(runtime_path), "-B", "2"]
 
     td3_res = _run_cpu(
         [
@@ -270,7 +270,7 @@ def test_reach_sb3_sac_cpu_train_resume_evaluate(tmp_path: Path) -> None:
             "sb3",
             "--recipe",
             str(td3_recipe_path),
-            "--runtime-config",
+            "--robot-config",
             str(runtime_path),
             "--backend",
             "cpu",
@@ -348,7 +348,7 @@ def test_reach_sb3_sac_cpu_train_resume_evaluate(tmp_path: Path) -> None:
             "examples.rl.reach.train",
             "--resume",
             str(train_dir / "model_1.zip"),
-            "--runtime-config",
+            "--robot-config",
             str(runtime_path),
             "--backend",
             "cpu",

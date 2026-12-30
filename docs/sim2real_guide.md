@@ -4,7 +4,7 @@
 
 ## 安全约束
 
-1. 严禁自动清错（`rl_runner.py` / `gripper_profile.py` 不调用 `clean_error` / `clean_warn` / `robotiq_reset`）；遇故障人工确认后处理。
+1. 严禁自动清错（`rl_runner.py` / `gripper_spec.py` 不调用 `clean_error` / `clean_warn` / `robotiq_reset`）；遇故障人工确认后处理。
 2. 必须逐级放行：`--mode dry-run`（只读；视觉定位失败或首步护栏拒绝均非 0 退出）→ `--mode air-test --confirm-motion`（`+80 mm` 悬空）→ `--mode live --confirm-motion`。
 3. 首次实机建议 `--speed-scale 0.6`，急停按钮可达，桌面清空，红块放入安全抓区 `X∈[275,505], Y∈[-210,95] mm`。
 4. 运动模式加载权重时强制要求同目录下存在配套 `resolved_config.yaml` 与 `*.checkpoint_meta.json`（SHA-256 校验通过后才以 `weights_only=True` 加载 Actor）。
@@ -12,7 +12,7 @@
 6. 故障、护栏拒绝与持物超时策略：设备身份校验通过前失败不会向设备发送 `set_state(4)`；进入运动会话后若发生读取/下发异常、任意 `guard_reject:*`（含加速度限幅后目标、插值子步与非有限 IK 检查失败），或超时结束时仍处于夹持/未确认松开（`live` 模式开度 `< 55 mm` 或读爪失败），执行器立即发送 `set_state(4)` 就地停机、不自动切模式/张爪/回扫描位、不继续下一轮并以非 0 退出码终止。
 7. 验收判据边界：扫描位腕部 D435 无法直视箱底，`grasp_detected`（仅认硬件 `caught`）、`release_detected`（须在合理持物开度或持续 `caught` 下进入箱口且指垫中心高度 `>= rim_z` 后由夹持转为张开释放；箱外/箱内空合至 `< 22 mm` 且未 `caught` 时立即清零 `carrying_cube`/`held_over_box`）与 `spawn_zone_cleared`（前置校验 RGB 曝光、有效深度覆盖、桌面平面拟合与 spawn ROI 可见性，黑帧/零深度统一判 `indeterminate`，起始区残留红块判未清空）均为**代理信号**，`passed_20_95` 仅统计 `mode == "live"` 且仍须人工或箱内视角确认真实落箱。
 
-## 内置真机加固机制（`rl_runner.py` / `gripper_profile.py` / `perception.py` / `box_geometry.py`）
+## 内置真机加固机制（`rl_runner.py` / `gripper_spec.py` / `perception.py` / `box_geometry.py`）
 
 - **统一动态开度、等比例加速度限幅与离散制动包络**：`max_step_jump_rad=0.15`，采用等比例缩放加速度限幅（保持多关节坐标比例不畸变）与临近工作区/法兰底面的离散制动包络（提前 1–2 拍平滑减速防过冲急停），并对限幅后的目标及全部 4 个线性插值子步逐点复核工作区、法兰下限、`block_descent`、关节加速度与最小净距（`--min-clearance-mm`，默认 `3.0 mm`，按真实物理箱壁及动态开度采样含四连杆纵向最伸长极值点：G2 `18.0 mm`、2F-85 `10.71 mm`；与离线 `audit_policy.py` 共用 `sample_gripper_clearance_gaps_m`）。
 - **实测桌高校验与障碍物实时同步**：动作前校验 D435 实测桌面平面质量与偏差（`reconcile_perceived_desk_z_m`），超安全裕度直接拒动，通过后通过 `sync_desk_height` 同步更新全部 6 个 MuJoCo 桌面/箱壁障碍物、法兰下限与释放高度。

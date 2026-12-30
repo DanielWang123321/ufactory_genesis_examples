@@ -738,14 +738,12 @@ def test_resolve_d435_color_extrinsic_and_live_verification(tmp_path: Path) -> N
 
     # Live camera profile mismatch must fail closed.
     bad_model_cam = SimpleNamespace(
-        get_calibration_profile=lambda: SimpleNamespace(camera_model="d405", camera_sn="CAM_SN_001")
+        get_calibration=lambda: SimpleNamespace(camera_model="d405", camera_sn="CAM_SN_001")
     )
     with pytest.raises(RuntimeError, match="Expected live D435"):
         verify_live_d435_calibration(bad_model_cam, loaded)
 
-    bad_sn_cam = SimpleNamespace(
-        get_calibration_profile=lambda: SimpleNamespace(camera_model="d435", camera_sn="WRONG_CAM")
-    )
+    bad_sn_cam = SimpleNamespace(get_calibration=lambda: SimpleNamespace(camera_model="d435", camera_sn="WRONG_CAM"))
     with pytest.raises(RuntimeError, match="does not match calibration serial"):
         verify_live_d435_calibration(bad_sn_cam, loaded)
 
@@ -759,7 +757,7 @@ def test_robotiq_2f_85_geometry_matches_mujoco_mesh_and_plans_trajectory_check()
         sample_gripper_clearance_gaps_m,
         urdf_drive_joint_z_from_link6,
     )
-    from examples.rl.sim2real_pick_place.gripper_profile import get_gripper_spec
+    from examples.rl.sim2real_pick_place.gripper_spec import get_gripper_spec
 
     grip = get_gripper_spec("robotiq_2f_85")
     spec = BoxTaskSpec.from_packaging_yaml()

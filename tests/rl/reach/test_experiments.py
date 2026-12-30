@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from examples.rl.reach import run_experiments as experiments
-from examples.rl.reach.runtime import (
+from examples.rl.reach.env_setup import (
     REACH_BACKENDS,
     reach_backend_constant,
     require_backend,
@@ -78,9 +78,9 @@ def test_parse_args_accepts_all_genesis_backends(backend):
 def test_parse_args_backend_reads_runtime_config_and_allows_cli_override(tmp_path):
     override_yaml = tmp_path / "cpu.yaml"
     override_yaml.write_text("format_version: 1\nsimulation:\n  backend: cpu\n", encoding="utf-8")
-    from_config = experiments.parse_args(["--runtime-config", str(override_yaml)])
+    from_config = experiments.parse_args(["--robot-config", str(override_yaml)])
     assert from_config.backend == "cpu"
-    overridden = experiments.parse_args(["--runtime-config", str(override_yaml), "--backend", "cuda"])
+    overridden = experiments.parse_args(["--robot-config", str(override_yaml), "--backend", "cuda"])
     assert overridden.backend == "cuda"
 
 
@@ -220,7 +220,7 @@ def test_failed_acceptance_returns_nonzero_and_records_both_holdouts(tmp_path, m
         return 1
 
     monkeypatch.setattr(experiments, "run", evaluate)
-    monkeypatch.setattr(experiments, "configure_runtime", lambda: None)
+    monkeypatch.setattr(experiments, "setup_training_env", lambda: None)
     assert experiments.main(["--output", str(tmp_path), "--stage", "accept"]) == 1
     assert [name for name, _args in calls] == ["seed-7-acceptance"]
     status = json.loads((tmp_path / "accept-status.json").read_text())

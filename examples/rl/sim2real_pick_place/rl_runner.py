@@ -81,7 +81,7 @@ from examples.rl.sim2real_pick_place.deterministic_pick_place import (
     _save_frame,
     _wait_for_live_cube,
 )
-from examples.rl.sim2real_pick_place.gripper_profile import (
+from examples.rl.sim2real_pick_place.gripper_spec import (
     DEFAULT_GRIPPER,
     SUPPORTED_GRIPPERS,
     GripperStatus,

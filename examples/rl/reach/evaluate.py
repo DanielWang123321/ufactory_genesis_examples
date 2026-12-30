@@ -10,25 +10,25 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
-from .runtime import (
+from .env_setup import (
     DEFAULT_RECIPE,
     REACH_BACKENDS,
     REACH_FRAMEWORKS,
-    configure_runtime,
+    check_rsl_rl_installed,
+    check_sb3_installed,
     reach_backend_constant,
     require_backend,
     require_checkpoint,
-    require_rsl_runtime,
-    require_sb3_runtime,
     resolve_reach_backend,
     resolve_reach_robot,
+    setup_training_env,
 )
 
-configure_runtime()
+setup_training_env()
 
 import genesis as gs
 import torch
-from ufactory.config import load_runtime_config
+from ufactory.config import load_robot_config
 from ufactory.robots.paths import robot_urdf
 from ufactory.simulation.compat import require_genesis_runtime
 from ufactory.training import (
@@ -67,9 +67,9 @@ def _build_sb3_policy(bundle: dict[str, Any], *, device: Any) -> Any:
         device=device,
         expected_task="reach",
         expected_robot_key=bundle["artifact"]["robot_key"],
-        expected_runtime_env=bundle["expected_env"],
+        expected_env=bundle["expected_env"],
         expected_action_contract=REACH_ACTION_CONTRACT,
-        runtime_env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
+        env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
         task_validator=validate_reach_checkpoint_contract,
     )
     return sb3_inference_policy(model, device=device, vec_normalize=vec_stats, deterministic=True)
@@ -81,7 +81,7 @@ def _parse_args(argv: list[str] | None = None) -> tuple[argparse.ArgumentParser,
     parser.add_argument("--checkpoint", type=Path, nargs="+", required=True)
     parser.add_argument("--robot", default=None, choices=REACH_RL_ROBOTS)
     parser.add_argument("--recipe", type=Path, default=DEFAULT_RECIPE)
-    parser.add_argument("--runtime-config", type=Path)
+    parser.add_argument("--robot-config", type=Path)
     parser.add_argument("-B", "--num-envs", type=int, default=32)
     parser.add_argument("--episodes", type=int, default=32)
     parser.add_argument("--seed", type=int, nargs="+", default=[17002], help="Fixed target and simulation seeds")
@@ -145,7 +145,7 @@ def _load_checkpoint_bundles(args: argparse.Namespace, seeds: list[int]) -> tupl
     """Validate all requested checkpoints on CPU and verify they share one ReachEnv configuration."""
     bundles: list[dict] = []
     base_robot: str | None = None
-    runtime_config = None
+    robot_config = None
     expected_env = None
     backend: str | None = None
 
@@ -155,46 +155,46 @@ def _load_checkpoint_bundles(args: argparse.Namespace, seeds: list[int]) -> tupl
         robot = resolve_reach_robot(args.robot, config_path)
         if base_robot is None:
             base_robot = robot
-            runtime_config = load_runtime_config(robot, task="reach", config_path=args.runtime_config)
-            backend = resolve_reach_backend(args.backend, runtime_config)
+            robot_config = load_robot_config(robot, task="reach", config_path=args.robot_config)
+            backend = resolve_reach_backend(args.backend, robot_config)
             expected_env, _reward, _robot = build_reach_task_configs(
                 robot,
                 recipe_path=args.recipe,
-                runtime_config_path=args.runtime_config,
+                robot_config_path=args.robot_config,
             )
         elif robot != base_robot:
             raise ValueError(
                 f"all checkpoints in one evaluation batch must target the same robot: {base_robot} != {robot}"
             )
-        assert runtime_config is not None
+        assert robot_config is not None
         framework = detect_checkpoint_framework(checkpoint, config_path)
         if args.framework is not None and args.framework != framework:
             raise ValueError(f"--framework {args.framework} does not match checkpoint {checkpoint.name} ({framework})")
         if framework == "rsl_rl":
-            require_rsl_runtime()
+            check_rsl_rl_installed()
             loaded, artifact, meta = validate_and_load_rsl_checkpoint(
                 checkpoint,
                 config_path,
                 map_location="cpu",
                 expected_task="reach",
-                expected_robot_key=runtime_config.robot.key,
-                expected_runtime_env=expected_env,
+                expected_robot_key=robot_config.robot.key,
+                expected_env=expected_env,
                 expected_action_contract=REACH_ACTION_CONTRACT,
-                runtime_env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
+                env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
                 task_validator=validate_reach_checkpoint_contract,
             )
         else:
-            require_sb3_runtime()
+            check_sb3_installed()
             loaded = None
             artifact, meta = validate_checkpoint_artifacts(
                 checkpoint,
                 config_path,
                 expected_task="reach",
-                expected_robot_key=runtime_config.robot.key,
-                expected_runtime_env=expected_env,
+                expected_robot_key=robot_config.robot.key,
+                expected_env=expected_env,
                 expected_framework="sb3",
                 expected_action_contract=REACH_ACTION_CONTRACT,
-                runtime_env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
+                env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
                 task_validator=validate_reach_checkpoint_contract,
             )
         env_cfg = deepcopy(artifact["env"])
@@ -203,9 +203,9 @@ def _load_checkpoint_bundles(args: argparse.Namespace, seeds: list[int]) -> tupl
         train_cfg = deepcopy(artifact["train"])
         env_cfg["num_envs"] = int(args.num_envs)
         robot_cfg["urdf_path"] = robot_urdf(
-            runtime_config.robot.key,
-            runtime_config.robot.urdf,
-            ft_sensor=runtime_config.robot.ft_sensor,
+            robot_config.robot.key,
+            robot_config.robot.urdf,
+            ft_sensor=robot_config.robot.ft_sensor,
         )
         train_cfg["seed"] = int(seeds[0])
         if framework == "rsl_rl":

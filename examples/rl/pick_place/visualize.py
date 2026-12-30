@@ -7,22 +7,22 @@ import json
 from copy import deepcopy
 from pathlib import Path
 
-from .runtime import (
+from .env_setup import (
     DEFAULT_RECIPE,
     OUTPUT_ROOT,
     PICK_PLACE_FRAMEWORKS,
-    configure_runtime,
+    check_rsl_rl_installed,
+    check_sb3_installed,
     patch_pyglet_screen,
     require_backend,
     require_checkpoint,
-    require_rsl_runtime,
-    require_sb3_runtime,
+    setup_training_env,
 )
 
 if __name__ == "__main__":
-    configure_runtime(viewer=True)
+    setup_training_env(viewer=True)
 else:
-    configure_runtime()
+    setup_training_env()
     patch_pyglet_screen()
 
 import genesis as gs
@@ -38,7 +38,7 @@ from .config import (
     PICK_PLACE_RL_ROBOTS,
     PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
     build_pick_place_task_configs,
-    load_pick_place_rl_runtime_config,
+    load_pick_place_rl_robot_config,
     validate_pick_place_checkpoint_contract,
 )
 from .env import XArm6PickPlaceEnv
@@ -83,7 +83,7 @@ def main() -> None:
     parser.add_argument("-e", "--exp-name", default="pick_place_e2e_s1")
     parser.add_argument("--robot", default="xarm6", choices=PICK_PLACE_RL_ROBOTS)
     parser.add_argument("--recipe", type=Path, default=DEFAULT_RECIPE)
-    parser.add_argument("--runtime-config", type=Path)
+    parser.add_argument("--robot-config", type=Path)
     parser.add_argument("-B", "-b", "--num-envs", type=int, default=1)
     parser.add_argument("--episodes", type=int, default=64)
     parser.add_argument("--seed", type=int, default=18000)
@@ -108,11 +108,11 @@ def main() -> None:
         parser.error("--episodes must be positive")
 
     torch.set_num_threads(4)
-    runtime_config = load_pick_place_rl_runtime_config(args.robot, config_path=args.runtime_config)
+    robot_config = load_pick_place_rl_robot_config(args.robot, config_path=args.robot_config)
     expected_env, expected_reward, expected_robot = build_pick_place_task_configs(
         args.robot,
         recipe_path=args.recipe,
-        runtime_config_path=args.runtime_config,
+        robot_config_path=args.robot_config,
     )
 
     loaded_state = None
@@ -129,27 +129,27 @@ def main() -> None:
         if args.framework is not None and args.framework != framework:
             parser.error(f"--framework {args.framework} does not match checkpoint framework {framework}")
         if framework == "rsl_rl":
-            require_rsl_runtime()
+            check_rsl_rl_installed()
             loaded_state, artifact, _meta = validate_and_load_rsl_checkpoint(
                 ckpt,
                 config_path,
                 map_location="cpu",
                 expected_task="pick_place",
-                expected_robot_key=runtime_config.robot.key,
-                expected_runtime_env=expected_env,
-                runtime_env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
+                expected_robot_key=robot_config.robot.key,
+                expected_env=expected_env,
+                env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
                 task_validator=validate_pick_place_checkpoint_contract,
             )
         else:
-            require_sb3_runtime()
+            check_sb3_installed()
             artifact, _meta = validate_checkpoint_artifacts(
                 ckpt,
                 config_path,
                 expected_task="pick_place",
-                expected_robot_key=runtime_config.robot.key,
-                expected_runtime_env=expected_env,
+                expected_robot_key=robot_config.robot.key,
+                expected_env=expected_env,
                 expected_framework="sb3",
-                runtime_env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
+                env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
                 task_validator=validate_pick_place_checkpoint_contract,
             )
         env_cfg = deepcopy(artifact["env"])
@@ -205,9 +205,9 @@ def main() -> None:
             env=None,
             device=gs.device,
             expected_task="pick_place",
-            expected_robot_key=runtime_config.robot.key,
-            expected_runtime_env=expected_env,
-            runtime_env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
+            expected_robot_key=robot_config.robot.key,
+            expected_env=expected_env,
+            env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
             task_validator=validate_pick_place_checkpoint_contract,
         )
         policy = sb3_inference_policy(

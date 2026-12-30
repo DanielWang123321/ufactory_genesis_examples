@@ -26,7 +26,7 @@ import numpy as np
 import torch
 from ufactory.control.dynamics_chain import ArmDynamicsChain
 from ufactory.dynamics.poses import parse_joint_limits
-from ufactory.robots.runtime import get_robot_runtime_profile
+from ufactory.robots.params import get_robot_params
 from ufactory.simulation import JointServoDrive, make_rigid_options, step_batched_arm_firmware_subticks
 from ufactory.training.env_protocol import TERMINAL_OBS_ENV_IDS_KEY, TERMINAL_OBSERVATIONS_KEY
 
@@ -34,10 +34,10 @@ from .config import REACH_ENV_VERSION, REACH_SUCCESS_DISTANCE_M
 from .logic import action_penalty, reach_action_delta_torch, reach_observation, reward_reach_position
 
 
-def _servo_runtime_profile_for_robot_cfg(robot_key: str, robot_cfg: dict[str, Any]) -> Any:
+def _servo_robot_params_for_robot_cfg(robot_key: str, robot_cfg: dict[str, Any]) -> Any:
     """Return a runtime profile whose arm gains and limits match ``robot_cfg``."""
-    runtime_profile = get_robot_runtime_profile(robot_key)
-    arm = runtime_profile.arm
+    robot_params = get_robot_params(robot_key)
+    arm = robot_params.arm
     kp = tuple(float(v) for v in robot_cfg["kp"]) if "kp" in robot_cfg else arm.kp
     kv = tuple(float(v) for v in robot_cfg["kv"]) if "kv" in robot_cfg else arm.kv
     force_lower = tuple(float(v) for v in robot_cfg["force_lower"]) if "force_lower" in robot_cfg else arm.force_lower
@@ -48,7 +48,7 @@ def _servo_runtime_profile_for_robot_cfg(robot_key: str, robot_cfg: dict[str, An
         else arm.effort_limits
     )
     return replace(
-        runtime_profile,
+        robot_params,
         arm=replace(
             arm,
             kp=kp,
@@ -195,9 +195,9 @@ class ReachEnv:
             raise ValueError("reach default pose exceeds URDF joint limits")
         self.position_command = self.default_qpos.expand(self.num_envs, -1).clone()
         robot_key = str(robot_cfg.get("robot_key") or Path(robot_cfg["urdf_path"]).parent.name)
-        runtime_profile = _servo_runtime_profile_for_robot_cfg(robot_key, robot_cfg)
-        self.arm_servo = JointServoDrive.from_runtime_profile(
-            runtime_profile,
+        robot_params = _servo_robot_params_for_robot_cfg(robot_key, robot_cfg)
+        self.arm_servo = JointServoDrive.from_robot_params(
+            robot_params,
             enable_delay=True,
             enable_integral=True,
             integral_time_s=0.08,

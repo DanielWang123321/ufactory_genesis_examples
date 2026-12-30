@@ -7,20 +7,20 @@ from pathlib import Path
 from typing import Any
 
 from ufactory.training.env_protocol import SUPPORTED_FRAMEWORKS
-from ufactory.training.runtime import (
-    configure_runtime as configure_training_runtime,
+from ufactory.training.env_setup import (
+    check_rsl_rl_installed as require_training_runtime,
 )
-from ufactory.training.runtime import (
+from ufactory.training.env_setup import (
+    check_sb3_installed as require_training_sb3_runtime,
+)
+from ufactory.training.env_setup import (
     patch_pyglet_screen as patch_pyglet_screen,
 )
-from ufactory.training.runtime import (
+from ufactory.training.env_setup import (
     require_checkpoint as require_training_checkpoint,
 )
-from ufactory.training.runtime import (
-    require_rsl_runtime as require_training_runtime,
-)
-from ufactory.training.runtime import (
-    require_sb3_runtime as require_training_sb3_runtime,
+from ufactory.training.env_setup import (
+    setup_training_env as configure_training_runtime,
 )
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -30,7 +30,7 @@ CACHE_ROOT = ROOT / ".cache" / "rl" / "pick_place"
 PICK_PLACE_FRAMEWORKS: tuple[str, str] = SUPPORTED_FRAMEWORKS
 
 
-def configure_runtime(cache_root: Path | None = None, *, viewer: bool = False) -> None:
+def setup_training_env(cache_root: Path | None = None, *, viewer: bool = False) -> None:
     configure_training_runtime(
         Path(cache_root or os.environ.get("PICK_PLACE_CACHE_DIR", CACHE_ROOT)),
         project_root=ROOT,
@@ -38,11 +38,11 @@ def configure_runtime(cache_root: Path | None = None, *, viewer: bool = False) -
     )
 
 
-def require_rsl_runtime() -> None:
+def check_rsl_rl_installed() -> None:
     require_training_runtime("pick-place PPO")
 
 
-def require_sb3_runtime() -> None:
+def check_sb3_installed() -> None:
     require_training_sb3_runtime("pick-place PPO")
 
 

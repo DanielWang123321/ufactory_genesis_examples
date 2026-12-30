@@ -27,7 +27,7 @@ if str(REPO_ROOT) not in sys.path:
 from ufactory.training import assert_actor_only_obs_group
 from ufactory.training.rsl_rl import RslRlVecEnvWrapper, rsl_rl_inference_policy
 
-from examples.rl.sim2real_pick_place.gripper_profile import DEFAULT_GRIPPER, SUPPORTED_GRIPPERS
+from examples.rl.sim2real_pick_place.gripper_spec import DEFAULT_GRIPPER, SUPPORTED_GRIPPERS
 from examples.rl.sim2real_pick_place.rl.checkpoint import validate_and_load_sim2real_checkpoint
 from examples.rl.sim2real_pick_place.rl.env import DEFAULT_RECIPE_PATH, Sim2RealBoxPickPlaceEnv
 

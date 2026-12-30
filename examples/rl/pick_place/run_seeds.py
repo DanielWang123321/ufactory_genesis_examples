@@ -9,7 +9,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .runtime import OUTPUT_ROOT, PICK_PLACE_FRAMEWORKS, ROOT
+from .env_setup import OUTPUT_ROOT, PICK_PLACE_FRAMEWORKS, ROOT
 
 
 def run(command: list[str], log: Path) -> None:

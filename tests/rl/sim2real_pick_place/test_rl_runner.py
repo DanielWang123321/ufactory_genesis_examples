@@ -48,7 +48,7 @@ CKPT_1200 = (
 
 def test_runner_and_audit_no_examples_or_fault_clear_calls() -> None:
     targets = [
-        ROOT / "gripper_profile.py",
+        ROOT / "gripper_spec.py",
         ROOT / "rl_runner.py",
         ROOT / "deterministic_pick_place.py",
         ROOT / "box_geometry.py",
@@ -69,7 +69,7 @@ def test_runner_and_audit_no_examples_or_fault_clear_calls() -> None:
                         alias.name == "dev"
                         or alias.name.startswith("dev.")
                         or alias.name == "genesis"
-                        and path.name in {"rl_runner.py", "gripper_profile.py"}
+                        and path.name in {"rl_runner.py", "gripper_spec.py"}
                     ):
                         violations.append(f"{path.name}:{node.lineno}: import {alias.name}")
                     elif alias.name.startswith("examples") and not alias.name.startswith(
@@ -84,7 +84,7 @@ def test_runner_and_audit_no_examples_or_fault_clear_calls() -> None:
                     mod == "dev"
                     or mod.startswith("dev.")
                     or mod.startswith("genesis")
-                    and path.name in {"rl_runner.py", "gripper_profile.py"}
+                    and path.name in {"rl_runner.py", "gripper_spec.py"}
                 ):
                     violations.append(f"{path.name}:{node.lineno}: from {mod}")
                 elif mod.startswith("examples") and not mod.startswith("examples.rl.sim2real_pick_place"):
@@ -3058,7 +3058,7 @@ def test_review_15_audit_policy_uses_shared_18mm_peak_gap_matching_guard() -> No
 
 
 def test_robotiq_2f_85_hardware_io_retries_activation_and_blocking_move(monkeypatch) -> None:
-    import examples.rl.sim2real_pick_place.gripper_profile as gp
+    import examples.rl.sim2real_pick_place.gripper_spec as gp
 
     monkeypatch.setattr(gp.time, "sleep", lambda _s: None)
     io = gp.Robotiq2F85HardwareIO()
@@ -3172,7 +3172,7 @@ def test_rl_runner_robotiq_2f_85_guard_and_fault_halt(tmp_path: Path, monkeypatc
     import json
     import types
 
-    import examples.rl.sim2real_pick_place.gripper_profile as gp
+    import examples.rl.sim2real_pick_place.gripper_spec as gp
     import examples.rl.sim2real_pick_place.rl_runner as runner_mod
     from examples.rl.sim2real_pick_place.perception import CubeDetection
 

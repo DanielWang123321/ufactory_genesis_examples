@@ -12,18 +12,18 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from ufactory.config import discover_asset_locator, load_runtime_config, resolve_runtime_config_sources
+from ufactory.config import discover_asset_locator, load_robot_config, resolve_robot_config_sources
 from ufactory.training import build_sb3_train_config, load_training_recipe
 
 from .config import REACH_RL_ROBOTS, build_reach_task_configs
-from .runtime import (
+from .env_setup import (
     DEFAULT_RECIPE,
     OUTPUT_ROOT,
     REACH_BACKENDS,
     REACH_FRAMEWORKS,
     ROOT,
-    configure_runtime,
     resolve_reach_backend,
+    setup_training_env,
 )
 
 
@@ -153,9 +153,9 @@ def run(output: Path, name: str, arguments: list[str], *, allowed: tuple[int, ..
 
 
 def record_experiment_metadata(output: Path, args: argparse.Namespace) -> None:
-    runtime = load_runtime_config(args.robot, task="reach", config_path=args.runtime_config)
+    runtime = load_robot_config(args.robot, task="reach", config_path=args.robot_config)
     asset_locator = discover_asset_locator()
-    sources = [str(p.resolve()) for p in resolve_runtime_config_sources(runtime, asset_locator)]
+    sources = [str(p.resolve()) for p in resolve_robot_config_sources(runtime, asset_locator)]
     write_json(
         output / "experiment_meta.json",
         {
@@ -164,7 +164,7 @@ def record_experiment_metadata(output: Path, args: argparse.Namespace) -> None:
             "framework": getattr(args, "framework", "rsl_rl"),
             "backend": getattr(args, "backend", "gpu"),
             "recipe": str(args.recipe),
-            "runtime_config": None if args.runtime_config is None else str(args.runtime_config),
+            "robot_config": None if args.robot_config is None else str(args.robot_config),
             "sources": sources,
         },
     )
@@ -172,8 +172,8 @@ def record_experiment_metadata(output: Path, args: argparse.Namespace) -> None:
 
 def common_options(args: argparse.Namespace) -> list[str]:
     options = ["--robot", str(args.robot), "--recipe", str(args.recipe)]
-    if args.runtime_config is not None:
-        options += ["--runtime-config", str(args.runtime_config)]
+    if args.robot_config is not None:
+        options += ["--robot-config", str(args.robot_config)]
     framework = getattr(args, "framework", "rsl_rl")
     if framework != "rsl_rl":
         options += ["--framework", str(framework)]
@@ -353,7 +353,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--robot", default="xarm6", choices=REACH_RL_ROBOTS)
     parser.add_argument("--output", "--output-dir", type=Path)
     parser.add_argument("--recipe", type=Path, default=DEFAULT_RECIPE)
-    parser.add_argument("--runtime-config", type=Path)
+    parser.add_argument("--robot-config", type=Path)
     parser.add_argument("-B", "--num-envs", type=int)
     parser.add_argument("--max-iterations", type=int)
     parser.add_argument("--seeds", type=int, nargs="+", default=[7])
@@ -389,15 +389,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         parser.error("--num-envs and --max-iterations must be positive")
     args.output = (args.output or OUTPUT_ROOT / ("reach-" + datetime.now().strftime("%Y%m%d-%H%M%S"))).resolve()
     args.recipe = args.recipe.expanduser().resolve()
-    if args.runtime_config is not None:
-        args.runtime_config = args.runtime_config.expanduser().resolve()
-    runtime_config = load_runtime_config(args.robot, task="reach", config_path=args.runtime_config)
-    args.backend = resolve_reach_backend(args.backend, runtime_config)
-    build_reach_task_configs(args.robot, recipe_path=args.recipe, runtime_config_path=args.runtime_config)
+    if args.robot_config is not None:
+        args.robot_config = args.robot_config.expanduser().resolve()
+    robot_config = load_robot_config(args.robot, task="reach", config_path=args.robot_config)
+    args.backend = resolve_reach_backend(args.backend, robot_config)
+    build_reach_task_configs(args.robot, recipe_path=args.recipe, robot_config_path=args.robot_config)
     if args.framework == "sb3":
         build_sb3_train_config(
             args.recipe,
-            experiment_name=f"{runtime_config.robot.robot_name}-reach",
+            experiment_name=f"{robot_config.robot.robot_name}-reach",
             max_iterations=args.max_iterations,
             num_envs=args.num_envs,
         )
@@ -414,7 +414,7 @@ def main(argv: list[str] | None = None) -> int:
     status_path = output / ("experiment-status.json" if args.stage in ("all", "train") else f"{args.stage}-status.json")
     if status_path.exists():
         raise FileExistsError(f"stage already recorded: {status_path}; use a new output directory")
-    configure_runtime()
+    setup_training_env()
     status = {
         "pid": os.getpid(),
         "started_at_utc": datetime.now(timezone.utc).isoformat(),

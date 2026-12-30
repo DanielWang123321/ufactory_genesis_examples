@@ -21,7 +21,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from ufactory.training.rsl_rl import RslRlVecEnvWrapper
 
-from examples.rl.sim2real_pick_place.gripper_profile import DEFAULT_GRIPPER, SUPPORTED_GRIPPERS
+from examples.rl.sim2real_pick_place.gripper_spec import DEFAULT_GRIPPER, SUPPORTED_GRIPPERS
 from examples.rl.sim2real_pick_place.rl.checkpoint import write_sim2real_checkpoint_meta
 from examples.rl.sim2real_pick_place.rl.env import DEFAULT_RECIPE_PATH, Sim2RealBoxPickPlaceEnv
 

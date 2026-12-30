@@ -73,7 +73,7 @@ from examples.rl.sim2real_pick_place.box_geometry import (
     validate_ik_solution,
     verify_live_d435_calibration,
 )
-from examples.rl.sim2real_pick_place.gripper_profile import (
+from examples.rl.sim2real_pick_place.gripper_spec import (
     DEFAULT_GRIPPER,
     SUPPORTED_GRIPPERS,
     Sim2RealGripperIO,
