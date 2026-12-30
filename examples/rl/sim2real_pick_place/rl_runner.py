@@ -838,8 +838,8 @@ def _summarize_rl_trials(results: list[dict[str, Any]]) -> dict[str, Any]:
         for r in live_results
         if r.get("status") == "completed"
         and r.get("ever_over_box") is True
-        and r.get("grasp_evidenced") is True
-        and r.get("release_evidenced") is True
+        and r.get("grasp_detected") is True
+        and r.get("release_detected") is True
         and r.get("spawn_zone_cleared") is True
     )
     rate = (passed / live_total) if live_total > 0 else 0.0
@@ -852,7 +852,7 @@ def _summarize_rl_trials(results: list[dict[str, Any]]) -> dict[str, Any]:
         "success_rate": round(rate, 4),
         "mean_motion_cycle_s": round(float(np.mean(motion_vals)), 3) if motion_vals else None,
         "mean_steps": round(float(np.mean(step_vals)), 2) if step_vals else None,
-        "gate_20_95": total >= 20 and live_total == total and rate >= 0.95,
+        "passed_20_95": total >= 20 and live_total == total and rate >= 0.95,
         "in_box_verification": "proxy_only_manual_check_required",
     }
 
@@ -1756,8 +1756,8 @@ def main(argv: list[str] | None = None) -> None:
                             break
 
                 motion_s = time.monotonic() - t_trial0
-                grasp_evidenced = bool(caught_steps > 0)
-                release_evidenced = bool(
+                grasp_detected = bool(caught_steps > 0)
+                release_detected = bool(
                     ever_over_box
                     and held_over_box
                     and released_in_box
@@ -1825,8 +1825,8 @@ def main(argv: list[str] | None = None) -> None:
                         "g2_cmds": g2_cmds_sent,
                         "caught_steps": caught_steps,
                         "press_protect_steps": press_protect_steps,
-                        "grasp_evidenced": grasp_evidenced,
-                        "release_evidenced": release_evidenced,
+                        "grasp_detected": grasp_detected,
+                        "release_detected": release_detected,
                         "max_abs_currents_a": [round(float(v), 3) for v in max_abs_currents_a],
                         "release_ee_mm": release_ee_mm if release_ee_mm is not None else last_caught_ee_mm,
                         "ever_over_box": ever_over_box,
@@ -1911,8 +1911,8 @@ def main(argv: list[str] | None = None) -> None:
                     "g2_cmds": g2_cmds_sent,
                     "caught_steps": caught_steps,
                     "press_protect_steps": press_protect_steps,
-                    "grasp_evidenced": grasp_evidenced,
-                    "release_evidenced": release_evidenced,
+                    "grasp_detected": grasp_detected,
+                    "release_detected": release_detected,
                     "max_abs_currents_a": [round(float(v), 3) for v in max_abs_currents_a],
                     "release_ee_mm": release_ee_mm if release_ee_mm is not None else last_caught_ee_mm,
                     "ever_over_box": ever_over_box,

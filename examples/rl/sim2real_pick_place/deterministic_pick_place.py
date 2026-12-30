@@ -1118,7 +1118,7 @@ def run(args: argparse.Namespace) -> None:
         print(
             f"[SUMMARY] passed={m['passed_trials']}/{m['total_trials']} "
             f"({m['success_rate'] * 100:.1f}%) mean_motion={m['mean_motion_cycle_s']}s "
-            f"mean_total={m['mean_duration_s']}s gate_20_95={m['gate_passed']}",
+            f"mean_total={m['mean_duration_s']}s passed_20_95={m['gate_passed']}",
             flush=True,
         )
         print(f"[SAVED] {out_json}", flush=True)

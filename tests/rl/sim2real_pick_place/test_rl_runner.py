@@ -260,8 +260,8 @@ def test_summarize_rl_trials_gate_and_metrics() -> None:
             "mode": "live",
             "status": "completed",
             "ever_over_box": True,
-            "grasp_evidenced": True,
-            "release_evidenced": True,
+            "grasp_detected": True,
+            "release_detected": True,
             "spawn_zone_cleared": True,
             "motion_cycle_s": 4.0,
             "steps": 100,
@@ -273,8 +273,8 @@ def test_summarize_rl_trials_gate_and_metrics() -> None:
             "mode": "live",
             "status": "plan_rejected",
             "ever_over_box": False,
-            "grasp_evidenced": False,
-            "release_evidenced": False,
+            "grasp_detected": False,
+            "release_detected": False,
             "spawn_zone_cleared": False,
             "motion_cycle_s": None,
             "steps": 0,
@@ -287,16 +287,16 @@ def test_summarize_rl_trials_gate_and_metrics() -> None:
     assert summary["success_rate"] == 0.95
     assert summary["mean_motion_cycle_s"] == 4.0
     assert summary["mean_steps"] == 95.0
-    assert summary["gate_20_95"] is True
+    assert summary["passed_20_95"] is True
     assert summary["in_box_verification"] == "proxy_only_manual_check_required"
-    assert _summarize_rl_trials(passed[:19])["gate_20_95"] is False
+    assert _summarize_rl_trials(passed[:19])["passed_20_95"] is False
 
     # air-test records must NEVER satisfy the live 20/95 gate.
     air_records = [{**r, "mode": "air-test"} for r in passed] + [{**passed[0], "mode": "air-test"}]
     air_summary = _summarize_rl_trials(air_records)
     assert air_summary["live_trials"] == 0
     assert air_summary["passed_trials"] == 0
-    assert air_summary["gate_20_95"] is False
+    assert air_summary["passed_20_95"] is False
 
     # Empty-claw trials without grasp/release evidence or with indeterminate clearance must fail.
     empty_claw = [
@@ -304,8 +304,8 @@ def test_summarize_rl_trials_gate_and_metrics() -> None:
             "mode": "live",
             "status": "completed",
             "ever_over_box": True,
-            "grasp_evidenced": False,
-            "release_evidenced": False,
+            "grasp_detected": False,
+            "release_detected": False,
             "spawn_zone_cleared": True,
             "motion_cycle_s": 1.0,
             "steps": 10,
@@ -314,7 +314,7 @@ def test_summarize_rl_trials_gate_and_metrics() -> None:
     ]
     empty_summary = _summarize_rl_trials(empty_claw)
     assert empty_summary["passed_trials"] == 0
-    assert empty_summary["gate_20_95"] is False
+    assert empty_summary["passed_20_95"] is False
 
 
 def test_g2_height_gate_block_descent_and_read_currents() -> None:
@@ -1163,7 +1163,7 @@ def test_rl_runner_safety_and_exit_behaviors(tmp_path: Path, monkeypatch, scenar
         assert trial["status"] == "timeout"
         assert trial["spawn_zone_cleared"] is False
         assert trial["post_clear_reason"] == "not_applicable_non_live"
-        assert summary["metrics"]["gate_20_95"] is False
+        assert summary["metrics"]["passed_20_95"] is False
 
 
 def test_fixed_quota_collection_and_aligned_audit_snapshot() -> None:
@@ -1405,8 +1405,8 @@ def test_rl_runner_grasp_and_release_evidence_reject_stall_and_outside_open(tmp_
     summary = json.loads(next(out_dir.glob("*/summary.json")).read_text(encoding="utf-8"))
     trial = summary["trials"][0]
     assert trial["ever_over_box"] is True
-    assert trial["grasp_evidenced"] is False
-    assert trial["release_evidenced"] is False
+    assert trial["grasp_detected"] is False
+    assert trial["release_detected"] is False
     assert trial["status"] == "timeout"
 
 
@@ -1992,12 +1992,12 @@ def test_p1_4_release_requires_in_box_transition_above_rim(
     trial = summary["trials"][0]
     if scenario == "valid_in_box_release":
         assert trial["status"] == "completed"
-        assert trial["grasp_evidenced"] is True
-        assert trial["release_evidenced"] is True
+        assert trial["grasp_detected"] is True
+        assert trial["release_detected"] is True
         assert summary["metrics"]["passed_trials"] == 1
     else:
         assert trial["status"] == "timeout"
-        assert trial["release_evidenced"] is False
+        assert trial["release_detected"] is False
         assert summary["metrics"]["passed_trials"] == 0
         if scenario == "below_rim_release":
             assert trial["ever_over_box"] is False
