@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -14,14 +13,6 @@ SIM2REAL_TASK_NAME = "sim2real_pick_place"
 SIM2REAL_ACTION_CONTRACT = "cartesian_xyz_and_g2_gap_delta_v1"
 SIM2REAL_POLICY_OBS_DIM = 33
 SIM2REAL_ACTION_DIM = 4
-
-
-def _file_sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def meta_path_for(checkpoint_path: str | Path) -> Path:
@@ -36,7 +27,7 @@ def write_sim2real_checkpoint_meta(
     action_dim: int = SIM2REAL_ACTION_DIM,
     action_contract: str = SIM2REAL_ACTION_CONTRACT,
 ) -> Path:
-    """Write SHA-256 integrity metadata beside a Sim2Real RSL-RL checkpoint."""
+    """Write contract metadata beside a Sim2Real RSL-RL checkpoint."""
     ckpt = Path(checkpoint_path).resolve()
     cfg_path = Path(resolved_config_path).resolve()
     if not ckpt.is_file():
@@ -48,9 +39,7 @@ def write_sim2real_checkpoint_meta(
         "task": SIM2REAL_TASK_NAME,
         "framework": "rsl_rl",
         "checkpoint_file": ckpt.name,
-        "checkpoint_sha256": _file_sha256(ckpt),
         "config_file": cfg_path.name,
-        "config_sha256": _file_sha256(cfg_path),
         "observation_dim": int(observation_dim),
         "action_dim": int(action_dim),
         "executor_action_contract": str(action_contract),
@@ -68,7 +57,7 @@ def validate_sim2real_checkpoint_meta(
     expected_action_dim: int = SIM2REAL_ACTION_DIM,
     expected_action_contract: str = SIM2REAL_ACTION_CONTRACT,
 ) -> dict[str, Any]:
-    """Verify checkpoint and resolved-config hashes before any torch deserialization."""
+    """Verify checkpoint metadata contracts before any torch deserialization."""
     ckpt = Path(checkpoint_path).resolve()
     mpath = meta_path_for(ckpt)
     if not mpath.is_file():
@@ -84,7 +73,8 @@ def validate_sim2real_checkpoint_meta(
         raise ValueError(f"checkpoint metadata must be a JSON object: {mpath}")
 
     failures: list[str] = []
-    if data.get("format_version") != 1:
+    version = data.get("format_version", data.get("schema_version"))
+    if version != 1:
         failures.append("format_version")
     if data.get("task") != SIM2REAL_TASK_NAME:
         failures.append("task")
@@ -92,8 +82,6 @@ def validate_sim2real_checkpoint_meta(
         failures.append("framework")
     if data.get("checkpoint_file") != ckpt.name:
         failures.append("checkpoint_file")
-    if data.get("checkpoint_sha256") != _file_sha256(ckpt):
-        failures.append("checkpoint_sha256")
     if data.get("observation_dim") != int(expected_obs_dim):
         failures.append("observation_dim")
     if data.get("action_dim") != int(expected_action_dim):
@@ -105,11 +93,8 @@ def validate_sim2real_checkpoint_meta(
         cfg_path = resolved_config_path.resolve()
         if not cfg_path.is_file():
             failures.append("resolved_config missing")
-        else:
-            if data.get("config_file") != cfg_path.name:
-                failures.append("config_file")
-            if data.get("config_sha256") != _file_sha256(cfg_path):
-                failures.append("config_sha256")
+        elif data.get("config_file") != cfg_path.name:
+            failures.append("config_file")
 
     if failures:
         raise ValueError(f"Sim2Real checkpoint metadata mismatch ({ckpt.name}): {', '.join(failures)}")

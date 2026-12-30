@@ -39,7 +39,11 @@ from examples.rl.sim2real_pick_place.rl_runner import (
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 ROOT = REPO_ROOT / "examples/rl/sim2real_pick_place"
-CKPT_1200 = REPO_ROOT / "outputs/rl/model_1200.pt"
+CKPT_1200 = (
+    REPO_ROOT / "outputs/rl/sim2real_g2_model1200/model_1200.pt"
+    if (REPO_ROOT / "outputs/rl/sim2real_g2_model1200/model_1200.pt").is_file()
+    else REPO_ROOT / "outputs/rl/model_1200.pt"
+)
 
 
 def test_runner_and_audit_no_examples_or_fault_clear_calls() -> None:
@@ -298,7 +302,7 @@ def test_summarize_rl_trials_gate_and_metrics() -> None:
     assert air_summary["passed_trials"] == 0
     assert air_summary["passed_20_95"] is False
 
-    # Empty-claw trials without grasp/release evidence or with indeterminate clearance must fail.
+    # Empty-claw trials without grasp/release detection or with indeterminate clearance must fail.
     empty_claw = [
         {
             "mode": "live",
@@ -525,11 +529,15 @@ def test_load_actor_only_requires_meta_and_weights_only(tmp_path: Path, monkeypa
     out = infer_action_deterministic(actor, np.zeros(33, dtype=np.float32), device="cpu")
     assert out.shape == (4,)
 
-    # Tampered checkpoint must fail BEFORE torch.load is invoked.
+    # Invalid metadata contract must fail BEFORE torch.load is invoked.
+    import json
+
     seen_kwargs.clear()
-    with ckpt_path.open("ab") as fh:
-        fh.write(b"tamper")
-    with pytest.raises(ValueError, match="checkpoint_sha256"):
+    original_meta = meta_path.read_text(encoding="utf-8")
+    tampered_meta = json.loads(original_meta)
+    tampered_meta["action_dim"] = 99
+    meta_path.write_text(json.dumps(tampered_meta), encoding="utf-8")
+    with pytest.raises(ValueError, match="action_dim"):
         load_actor_only(ckpt_path, device="cpu")
     assert seen_kwargs == []
 
@@ -1223,7 +1231,7 @@ def test_fixed_quota_collection_and_aligned_audit_snapshot() -> None:
         assert np.allclose(tr["g2_cmd_m"], 0.028)
 
 
-def test_sim2real_checkpoint_recipe_override_binds_meta_sha256(tmp_path: Path) -> None:
+def test_sim2real_checkpoint_recipe_override_binds_config_file(tmp_path: Path) -> None:
     from examples.rl.sim2real_pick_place.rl.checkpoint import validate_and_load_sim2real_checkpoint
 
     ckpt_path = _make_verified_dummy_checkpoint(tmp_path)
@@ -1231,7 +1239,7 @@ def test_sim2real_checkpoint_recipe_override_binds_meta_sha256(tmp_path: Path) -
     alt_cfg.write_text(
         (tmp_path / "resolved_config.yaml").read_text(encoding="utf-8") + "\n# modified\n", encoding="utf-8"
     )
-    with pytest.raises(ValueError, match="config_file|config_sha256"):
+    with pytest.raises(ValueError, match="config_file"):
         validate_and_load_sim2real_checkpoint(ckpt_path, recipe_override=alt_cfg, require_meta=True)
 
 

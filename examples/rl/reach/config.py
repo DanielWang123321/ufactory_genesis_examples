@@ -107,7 +107,6 @@ def build_reach_task_configs(
             "env_version": REACH_ENV_VERSION,
             "num_obs": num_obs,
             "num_actions": num_actions,
-            "runtime_config_sha256": config.sha256,
             "episode_length_s": float(params["episode_length_s"]),
             "ctrl_dt": ctrl_dt,
             "sim_rate_hz": float(config.simulation.rate_hz),

@@ -417,12 +417,11 @@ def test_legacy_32_substep_reach_checkpoint_requires_explicit_override(tmp_path:
     assert validated_cfg["env"]["substeps"] == 32
 
 
-def test_reach_rejects_mismatched_action_contract_and_matches_provenance_hash(tmp_path: Path) -> None:
-    import hashlib
+def test_reach_rejects_mismatched_action_contract_and_writes_run_metadata(tmp_path: Path) -> None:
     import json
 
     from ufactory.config import resolve_runtime_config_sources
-    from ufactory.training import write_run_provenance
+    from ufactory.training import write_run_metadata
 
     from examples.rl.reach.config import REACH_ACTION_CONTRACT
 
@@ -482,16 +481,14 @@ def test_reach_rejects_mismatched_action_contract_and_matches_provenance_hash(tm
     )
     assert meta.executor_action_contract == REACH_ACTION_CONTRACT
 
-    prov_path = tmp_path / "run_provenance.json"
-    write_run_provenance(
-        prov_path,
+    meta_path = tmp_path / "run_metadata.json"
+    write_run_metadata(
+        meta_path,
         training_config=artifact,
         source_paths=list(resolved_sources),
-        runtime_env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
     )
-    prov = json.loads(prov_path.read_text(encoding="utf-8"))
-    expected_contract = runtime_env_contract(artifact["env"], keys=REACH_RUNTIME_ENV_CONTRACT_KEYS)
-    expected_hash = hashlib.sha256(
-        json.dumps(expected_contract, sort_keys=True, separators=(",", ":")).encode()
-    ).hexdigest()
-    assert prov["runtime_env_contract_sha256"] == expected_hash
+    run_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    assert run_meta["format_version"] == 1
+    assert run_meta["task"] == "reach"
+    assert run_meta["robot_key"] == "xarm6_1305"
+    assert run_meta["sources"] == [str(p.resolve()) for p in resolved_sources]

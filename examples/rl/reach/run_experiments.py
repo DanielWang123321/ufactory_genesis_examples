@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import signal
@@ -13,7 +12,6 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-import ufactory
 from ufactory.config import discover_asset_locator, load_runtime_config, resolve_runtime_config_sources
 from ufactory.training import build_sb3_train_config, load_training_recipe
 
@@ -154,32 +152,12 @@ def run(output: Path, name: str, arguments: list[str], *, allowed: tuple[int, ..
     return process.returncode
 
 
-def record_source_hashes(output: Path, args: argparse.Namespace) -> None:
+def record_experiment_metadata(output: Path, args: argparse.Namespace) -> None:
     runtime = load_runtime_config(args.robot, task="reach", config_path=args.runtime_config)
-    _, _, robot = build_reach_task_configs(args.robot, recipe_path=args.recipe, runtime_config_path=args.runtime_config)
-    ufactory_pkg_root = Path(ufactory.__file__).resolve().parent
     asset_locator = discover_asset_locator()
-    asset_root = asset_locator.root.resolve()
-    sources = list(Path(__file__).parent.glob("*.py")) + [args.recipe, Path(robot["urdf_path"])]
-    for optional in (ROOT / "pyproject.toml", ROOT / "uv.lock"):
-        if optional.is_file():
-            sources.append(optional)
-    sources += list((ufactory_pkg_root / "training").glob("*.py"))
-    sources += list(resolve_runtime_config_sources(runtime, asset_locator))
-
-    def _key(path: Path) -> str:
-        resolved = path.resolve()
-        if resolved.is_relative_to(ROOT):
-            return resolved.relative_to(ROOT).as_posix()
-        if resolved.is_relative_to(ufactory_pkg_root):
-            return (Path("ufactory") / resolved.relative_to(ufactory_pkg_root)).as_posix()
-        if resolved.is_relative_to(asset_root):
-            return resolved.relative_to(asset_root).as_posix()
-        return resolved.name
-
-    hashes = {_key(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in sorted(set(sources))}
+    sources = [str(p.resolve()) for p in resolve_runtime_config_sources(runtime, asset_locator)]
     write_json(
-        output / "source-sha256.json",
+        output / "experiment_meta.json",
         {
             "created_at_utc": datetime.now(timezone.utc).isoformat(),
             "robot": runtime.robot.key,
@@ -187,8 +165,7 @@ def record_source_hashes(output: Path, args: argparse.Namespace) -> None:
             "backend": getattr(args, "backend", "gpu"),
             "recipe": str(args.recipe),
             "runtime_config": None if args.runtime_config is None else str(args.runtime_config),
-            "runtime_config_sha256": runtime.sha256,
-            "hashes": hashes,
+            "sources": sources,
         },
     )
 
@@ -459,7 +436,7 @@ def main(argv: list[str] | None = None) -> int:
     previous_handler = signal.signal(signal.SIGTERM, interrupted)
     try:
         if args.stage in ("all", "train"):
-            record_source_hashes(output, args)
+            record_experiment_metadata(output, args)
             smoke(output, args)
         for seed in args.seeds:
             directory = output / f"seed-{seed}"

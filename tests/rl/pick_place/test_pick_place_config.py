@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 import yaml
-from ufactory.config import load_runtime_config
+from ufactory.config import load_runtime_config, runtime_config_dict
 from ufactory.training import load_training_recipe
 
 from examples.rl.pick_place.config import (
@@ -23,14 +23,15 @@ def _yaml(value: object) -> str:
     return yaml.safe_dump(value, sort_keys=False)
 
 
-def test_pick_place_binds_the_resolved_runtime_hash() -> None:
+def test_pick_place_matches_resolved_runtime_config() -> None:
     pytest.importorskip("trimesh")
     grasp_env, _reward, _robot = build_pick_place_task_configs("xarm6", recipe_path=GRASP_RECIPE)
 
     rl_config = load_pick_place_rl_runtime_config("xarm6")
-    assert grasp_env["runtime_config_sha256"] == rl_config.sha256
     assert grasp_env["noslip_iterations"] == rl_config.simulation.noslip_iterations == PICK_PLACE_RL_NOSLIP_ITERATIONS
-    assert rl_config.sha256 == load_runtime_config("xarm6", task="pick_place").sha256
+    assert runtime_config_dict(rl_config, include_sources=False) == runtime_config_dict(
+        load_runtime_config("xarm6", task="pick_place"), include_sources=False
+    )
     assert grasp_env["num_obs"] == 70
     assert grasp_env["num_actions"] == 4
     assert grasp_env["spawn_xy_lower"] == pytest.approx([0.30, -0.20])
@@ -212,18 +213,14 @@ def test_pick_place_sb3_gamma_must_match_reward_gamma(tmp_path: Path) -> None:
     assert pp_env["reward_gamma"] == pytest.approx(0.995)
 
 
-def test_pick_place_provenance_matches_runtime_contract_keys(tmp_path: Path) -> None:
-    import hashlib
+def test_pick_place_run_metadata_records_fields_and_sources(tmp_path: Path) -> None:
     import json
 
     from ufactory.training import (
         load_training_config,
-        runtime_env_contract,
-        write_run_provenance,
+        write_run_metadata,
         write_training_config,
     )
-
-    from examples.rl.pick_place.config import PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS
 
     pytest.importorskip("trimesh")
     pp_env, pp_reward, pp_robot = build_pick_place_task_configs("xarm6", recipe_path=GRASP_RECIPE)
@@ -238,32 +235,29 @@ def test_pick_place_provenance_matches_runtime_contract_keys(tmp_path: Path) -> 
         train={"seed": 1},
     )
     artifact = load_training_config(cfg_path)
-    prov_path = tmp_path / "provenance.json"
-    write_run_provenance(
-        prov_path,
+    meta_path = tmp_path / "run_metadata.json"
+    write_run_metadata(
+        meta_path,
         training_config=artifact,
         source_paths=[cfg_path],
-        runtime_env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
     )
-    prov = json.loads(prov_path.read_text(encoding="utf-8"))
-    expected_contract = runtime_env_contract(artifact["env"], keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS)
-    expected_hash = hashlib.sha256(
-        json.dumps(expected_contract, sort_keys=True, separators=(",", ":")).encode()
-    ).hexdigest()
-    assert prov["runtime_env_contract_sha256"] == expected_hash
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    assert meta["format_version"] == 1
+    assert meta["task"] == "pick_place"
+    assert meta["robot_key"] == "xarm6_1305"
+    assert meta["sources"] == [str(cfg_path.resolve())]
+    assert "git" in meta and "packages" in meta
 
 
-def test_pick_place_provenance_sources_include_custom_recipe_and_runtime_sources(tmp_path: Path) -> None:
-    import ufactory
+def test_pick_place_run_metadata_sources_include_custom_recipe_and_runtime_sources(tmp_path: Path) -> None:
     from ufactory.config import discover_asset_locator, resolve_runtime_config_sources
 
-    from examples.rl.pick_place.train import _provenance_sources
+    from examples.rl.pick_place.train import _run_metadata_sources
 
     custom_recipe = tmp_path / "custom_recipe.yaml"
     custom_recipe.write_text(GRASP_RECIPE.read_text(encoding="utf-8"), encoding="utf-8")
     runtime_cfg = load_pick_place_rl_runtime_config("xarm6")
-    sources = _provenance_sources(
-        Path(ufactory.__file__).resolve().parent,
+    sources = _run_metadata_sources(
         recipe_path=custom_recipe,
         runtime_config=runtime_cfg,
     )

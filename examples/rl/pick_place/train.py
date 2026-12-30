@@ -25,9 +25,7 @@ configure_runtime()
 
 import genesis as gs
 import torch
-import ufactory
 from ufactory.config import discover_asset_locator, resolve_runtime_config_sources
-from ufactory.robots.paths import robot_urdf
 from ufactory.simulation.compat import require_genesis_runtime
 from ufactory.training import (
     build_sb3_train_config,
@@ -38,7 +36,7 @@ from ufactory.training import (
     validate_and_load_rsl_checkpoint,
     validate_checkpoint_artifacts,
     write_checkpoint_index,
-    write_run_provenance,
+    write_run_metadata,
     write_training_config,
 )
 from ufactory.training.runtime import prepare_log_dir
@@ -46,9 +44,7 @@ from ufactory.training.runtime import prepare_log_dir
 from .config import (
     PICK_PLACE_ACTION_CONTRACT,
     PICK_PLACE_RL_ROBOTS,
-    PICK_PLACE_ROBOT,
     PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
-    PICK_PLACE_URDF,
     build_pick_place_task_configs,
     load_pick_place_rl_runtime_config,
     validate_pick_place_checkpoint_contract,
@@ -116,39 +112,12 @@ def _recent_training_stable(log_dir: Path, window: int = 15) -> bool:
     return mean_sr >= 0.88 and mean_col_press <= 0.035
 
 
-def _provenance_sources(
-    ufactory_pkg_root: Path,
+def _run_metadata_sources(
     *,
     recipe_path: Path,
     runtime_config: Any,
 ) -> list[Path]:
-    sources = [
-        Path(__file__).resolve(),
-        Path(__file__).with_name("env.py"),
-        Path(__file__).with_name("metrics.py"),
-        Path(__file__).with_name("runtime.py"),
-        Path(__file__).with_name("evaluate.py"),
-        recipe_path.resolve(),
-        Path(__file__).with_name("config.py"),
-        ufactory_pkg_root / "simulation/__init__.py",
-        ufactory_pkg_root / "simulation/compat.py",
-        ufactory_pkg_root / "simulation/contact_sensors.py",
-        ufactory_pkg_root / "simulation/g2_adapter.py",
-        ufactory_pkg_root / "simulation/g2_controller.py",
-        ufactory_pkg_root / "simulation/g2_model.py",
-        ufactory_pkg_root / "simulation/joint_servo.py",
-        ufactory_pkg_root / "simulation/physics.py",
-        ufactory_pkg_root / "control/dynamics_chain.py",
-        ufactory_pkg_root / "training/artifacts.py",
-        ufactory_pkg_root / "training/env_protocol.py",
-        ufactory_pkg_root / "training/wrappers.py",
-        ufactory_pkg_root / "training/rsl_rl.py",
-        ufactory_pkg_root / "training/sb3.py",
-        ufactory_pkg_root / "training/runner.py",
-        ufactory_pkg_root / "training/runtime.py",
-        ufactory_pkg_root / "training/train_config.py",
-        Path(robot_urdf(PICK_PLACE_ROBOT, PICK_PLACE_URDF)),
-    ]
+    sources = [recipe_path.resolve()]
     sources.extend(resolve_runtime_config_sources(runtime_config, discover_asset_locator()))
     return list(dict.fromkeys(p.resolve() for p in sources))
 
@@ -268,7 +237,6 @@ def main() -> None:
                 map_location="cpu",
                 expected_task="pick_place",
                 expected_robot_key=runtime_config.robot.key,
-                expected_runtime_config_sha256=runtime_config.sha256,
                 expected_runtime_env=env_cfg,
                 runtime_env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
                 task_validator=validate_pick_place_checkpoint_contract,
@@ -279,7 +247,6 @@ def main() -> None:
                 args.resume.parent / "config.yaml",
                 expected_task="pick_place",
                 expected_robot_key=runtime_config.robot.key,
-                expected_runtime_config_sha256=runtime_config.sha256,
                 expected_runtime_env=env_cfg,
                 expected_framework="sb3",
                 runtime_env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
@@ -300,7 +267,6 @@ def main() -> None:
 
     log_dir = args.log_dir or (OUTPUT_ROOT / args.exp_name)
     prepare_log_dir(log_dir, overwrite=args.overwrite)
-    ufactory_pkg_root = Path(ufactory.__file__).resolve().parent
 
     write_training_config(
         log_dir / "config.yaml",
@@ -312,15 +278,13 @@ def main() -> None:
         train=train_cfg,
     )
     training_config = load_training_config(log_dir / "config.yaml")
-    write_run_provenance(
-        log_dir / "provenance.json",
+    write_run_metadata(
+        log_dir / "run_metadata.json",
         training_config=training_config,
-        source_paths=_provenance_sources(
-            ufactory_pkg_root,
+        source_paths=_run_metadata_sources(
             recipe_path=args.recipe,
             runtime_config=runtime_config,
         ),
-        runtime_env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
     )
 
     require_genesis_runtime(gs)
@@ -416,7 +380,6 @@ def main() -> None:
                     device=gs.device,
                     expected_task="pick_place",
                     expected_robot_key=runtime_config.robot.key,
-                    expected_runtime_config_sha256=runtime_config.sha256,
                     expected_runtime_env=env_cfg,
                     runtime_env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
                     task_validator=validate_pick_place_checkpoint_contract,

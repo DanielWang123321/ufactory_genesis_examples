@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import math
 import sys
@@ -223,7 +222,6 @@ def _load_checkpoint_bundles(args: argparse.Namespace, seeds: list[int]) -> tupl
             "reward_cfg": reward_cfg,
             "robot_cfg": robot_cfg,
             "train_cfg": train_cfg,
-            "urdf_sha256": hashlib.sha256(Path(robot_cfg["urdf_path"]).read_bytes()).hexdigest(),
         }
         if bundles:
             first = bundles[0]
@@ -263,10 +261,6 @@ def _write_summary_json(
                     "format_version": 1,
                     "framework": bundle["framework"],
                     "checkpoint": str(bundle["checkpoint"]),
-                    "checkpoint_sha256": bundle["meta"].checkpoint_sha256,
-                    "config_sha256": bundle["artifact"]["config_sha256"],
-                    "urdf_sha256": bundle["urdf_sha256"],
-                    "target_sha256": hashlib.sha256(targets.numpy().tobytes()).hexdigest(),
                     "seed": seed,
                     "backend": backend,
                     "device": device,

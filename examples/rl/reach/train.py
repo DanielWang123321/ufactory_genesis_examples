@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -27,7 +26,6 @@ from .runtime import (
 configure_runtime()
 
 import genesis as gs
-import ufactory
 from ufactory.config import discover_asset_locator, load_runtime_config, resolve_runtime_config_sources
 from ufactory.simulation.compat import require_genesis_runtime
 from ufactory.training import (
@@ -39,7 +37,7 @@ from ufactory.training import (
     validate_and_load_rsl_checkpoint,
     validate_checkpoint_artifacts,
     write_checkpoint_index,
-    write_run_provenance,
+    write_run_metadata,
     write_training_config,
 )
 from ufactory.training.runtime import prepare_log_dir
@@ -208,56 +206,16 @@ def main() -> None:
         train=train_cfg,
     )
     artifact = load_training_config(log_dir / "config.yaml")
-    repo_root = Path(__file__).resolve().parents[3]
-    ufactory_pkg_root = Path(ufactory.__file__).resolve().parent
     asset_locator = discover_asset_locator()
-    provenance_sources = [
-        Path(__file__),
-        Path(__file__).with_name("env.py"),
-        Path(__file__).with_name("runtime.py"),
-        args.recipe,
-        Path(__file__).with_name("config.py"),
-        Path(__file__).with_name("evaluation.py"),
-        Path(__file__).with_name("logic.py"),
-        ufactory_pkg_root / "training/artifacts.py",
-        ufactory_pkg_root / "training/env_protocol.py",
-        ufactory_pkg_root / "training/wrappers.py",
-        ufactory_pkg_root / "training/rsl_rl.py",
-        ufactory_pkg_root / "training/sb3.py",
-        ufactory_pkg_root / "training/runner.py",
-        ufactory_pkg_root / "training/runtime.py",
-        ufactory_pkg_root / "training/train_config.py",
-        ufactory_pkg_root / "config/loader.py",
-        Path(__file__).with_name("evaluate.py"),
-        Path(robot_cfg["urdf_path"]),
-        ufactory_pkg_root / "simulation/__init__.py",
-        ufactory_pkg_root / "simulation/compat.py",
-        ufactory_pkg_root / "simulation/joint_servo.py",
-        ufactory_pkg_root / "simulation/physics.py",
-        ufactory_pkg_root / "control/dynamics_chain.py",
-    ]
-    for optional in (repo_root / "pyproject.toml", repo_root / "uv.lock"):
-        if optional.is_file():
-            provenance_sources.append(optional)
-    provenance_sources.extend(resolve_runtime_config_sources(runtime_config, asset_locator))
-    asset_root = asset_locator.root.resolve()
-    for source in {path.resolve() for path in provenance_sources}:
-        if source.is_relative_to(repo_root):
-            relative = source.relative_to(repo_root)
-        elif source.is_relative_to(ufactory_pkg_root):
-            relative = Path("ufactory") / source.relative_to(ufactory_pkg_root)
-        elif source.is_relative_to(asset_root):
-            relative = source.relative_to(asset_root)
-        else:
-            relative = Path("external") / source.name
-        target = log_dir / "source" / relative
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source, target)
-    write_run_provenance(
-        log_dir / "run_provenance.json",
+    metadata_sources = list(
+        dict.fromkeys(
+            path.resolve() for path in [args.recipe, *resolve_runtime_config_sources(runtime_config, asset_locator)]
+        )
+    )
+    write_run_metadata(
+        log_dir / "run_metadata.json",
         training_config=artifact,
-        source_paths=provenance_sources,
-        runtime_env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
+        source_paths=metadata_sources,
     )
 
     require_genesis_runtime(gs)

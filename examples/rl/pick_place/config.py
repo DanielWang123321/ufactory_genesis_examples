@@ -24,7 +24,6 @@ PICK_PLACE_RL_ROBOTS = ("xarm6", "xarm6_1305")
 PICK_PLACE_RL_NOSLIP_ITERATIONS = 0
 
 PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS: tuple[str, ...] = (
-    "runtime_config_sha256",
     "physics_profile",
     "g2",
     "g2_physics",
@@ -307,7 +306,6 @@ def build_pick_place_task_configs(
             raise ValueError(f"pick-place v{PICK_PLACE_ENV_VERSION} requires positive {key}")
     env_cfg.update(
         {
-            "runtime_config_sha256": config.sha256,
             "physics_profile": sim_g2_profile,
             "g2": {
                 "speed_percent": config.simulation.g2.speed_percent,

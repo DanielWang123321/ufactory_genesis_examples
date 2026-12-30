@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import csv
-import hashlib
 import json
 import sys
 import time
@@ -28,7 +27,6 @@ configure_runtime()
 import genesis as gs
 import numpy as np
 import torch
-from ufactory.robots.paths import robot_urdf
 from ufactory.simulation.compat import require_genesis_runtime
 from ufactory.training import (
     detect_checkpoint_framework,
@@ -38,9 +36,7 @@ from ufactory.training import (
 
 from .config import (
     PICK_PLACE_RL_ROBOTS,
-    PICK_PLACE_ROBOT,
     PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
-    PICK_PLACE_URDF,
     build_pick_place_task_configs,
     load_pick_place_rl_runtime_config,
     validate_pick_place_checkpoint_contract,
@@ -162,7 +158,6 @@ def evaluate(
     summary["seconds"] = elapsed
     summary["transitions_per_second"] = (env.total_env_steps - start_steps) / elapsed
     summary["seed"] = int(seed)
-    summary["spawn_sha256"] = hashlib.sha256(spawns.tobytes()).hexdigest()
     summary["device"] = str(env.device)
     summary["env_version"] = int(env.cfg["env_version"])
     return summary, rows
@@ -251,7 +246,6 @@ def main() -> None:
                 map_location="cpu",
                 expected_task="pick_place",
                 expected_robot_key=runtime_config.robot.key,
-                expected_runtime_config_sha256=runtime_config.sha256,
                 expected_runtime_env=expected_env,
                 runtime_env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
                 task_validator=validate_pick_place_checkpoint_contract,
@@ -263,7 +257,6 @@ def main() -> None:
                 config_path,
                 expected_task="pick_place",
                 expected_robot_key=runtime_config.robot.key,
-                expected_runtime_config_sha256=runtime_config.sha256,
                 expected_runtime_env=expected_env,
                 expected_framework="sb3",
                 runtime_env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
@@ -276,9 +269,6 @@ def main() -> None:
         extra_meta = {
             "framework": framework,
             "checkpoint": str(checkpoint),
-            "checkpoint_sha256": meta.checkpoint_sha256,
-            "config_sha256": artifact["config_sha256"],
-            "urdf_sha256": hashlib.sha256(Path(robot_urdf(PICK_PLACE_ROBOT, PICK_PLACE_URDF)).read_bytes()).hexdigest(),
         }
     else:
         env_cfg = deepcopy(expected_env)
@@ -337,7 +327,6 @@ def main() -> None:
             device=gs.device,
             expected_task="pick_place",
             expected_robot_key=runtime_config.robot.key,
-            expected_runtime_config_sha256=runtime_config.sha256,
             expected_runtime_env=expected_env,
             runtime_env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
             task_validator=validate_pick_place_checkpoint_contract,

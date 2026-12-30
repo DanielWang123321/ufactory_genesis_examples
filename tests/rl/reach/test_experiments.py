@@ -63,8 +63,8 @@ def test_defaults_and_three_seed_extension(tmp_path):
         experiments.parse_args(
             ["--robot", "xarm6", "--framework", "sb3", "--recipe", str(td3_recipe_path), "--backend", "cpu"]
         )
-    experiments.record_source_hashes(tmp_path, args)
-    recorded = json.loads((tmp_path / "source-sha256.json").read_text())
+    experiments.record_experiment_metadata(tmp_path, args)
+    recorded = json.loads((tmp_path / "experiment_meta.json").read_text())
     assert recorded["robot"] == "lite6"
     assert recorded["backend"] == "cpu"
 

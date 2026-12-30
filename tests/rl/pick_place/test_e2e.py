@@ -439,17 +439,12 @@ def test_v3_checkpoint_loads_when_contract_matches(tmp_path):
         config,
         expected_task="pick_place",
         expected_runtime_env=expected,
-        expected_runtime_config_sha256=expected["runtime_config_sha256"],
         runtime_env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
         task_validator=validate_pick_place_checkpoint_contract,
     )
     assert state == {"actor_state_dict": {}, "critic_state_dict": {}}
     assert saved["env"] == expected
     assert meta.executor_action_contract == PICK_PLACE_ACTION_CONTRACT
-    with checkpoint.open("ab") as stream:
-        stream.write(b"tampered")
-    with pytest.raises(ArtifactError, match="checkpoint hash"):
-        validate_checkpoint_artifacts(checkpoint, config, expected_runtime_env=expected)
 
 
 def test_public_pick_place_policy_samples_stay_finite_and_bounded() -> None:
@@ -1326,7 +1321,6 @@ def test_pick_place_sb3_config_checkpoint_and_inference(tmp_path: Path, monkeypa
         config_path,
         expected_task="pick_place",
         expected_robot_key="xarm6_1305",
-        expected_runtime_config_sha256=expected_env["runtime_config_sha256"],
         expected_runtime_env=expected_env,
         runtime_env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
         task_validator=validate_pick_place_checkpoint_contract,
@@ -1350,7 +1344,6 @@ def test_pick_place_sb3_config_checkpoint_and_inference(tmp_path: Path, monkeypa
             config_path,
             expected_task="pick_place",
             expected_robot_key="xarm6_1305",
-            expected_runtime_config_sha256=expected_env["runtime_config_sha256"],
             expected_runtime_env=tampered_env,
             runtime_env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
             task_validator=validate_pick_place_checkpoint_contract,

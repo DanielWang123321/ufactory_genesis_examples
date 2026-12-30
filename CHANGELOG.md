@@ -4,6 +4,7 @@
 
 ### Changed
 
+- **Breaking (SHA-256 Reduction & Terminology Cleanup — Align with `ufactory-genesis`):** Renamed `grasp_evidenced` / `release_evidenced` / `gate_20_95` in `sim2real_pick_place` to `grasp_detected` / `release_detected` / `passed_20_95` and dropped `checkpoint_sha256` / `config_sha256` from `sim2real_pick_place/rl/checkpoint.py` (keeping `format_version` compatibility with legacy `schema_version: 1` and ignoring extra `*_sha256` keys). Switched `reach` and `pick_place` training entries to `write_run_metadata` (`run_metadata.json`, removing `expected_runtime_config_sha256`, `runtime_config_sha256`, `reach/train.py` source file copying, and evaluation JSON `*_sha256` fields), and renamed `reach/run_experiments.py` `record_source_hashes` → `record_experiment_metadata` (`experiment_meta.json`).
 - **Breaking (Terminology Cleanup — Align `AssetLocator` / `CheckpointMeta` / `capture_meta.json` with `ufactory-genesis`):** Updated `reach`, `pick_place`, and `sim2real_pick_place` to use `discover_asset_locator()`, `CheckpointMeta`, `write_checkpoint_meta()`, and sidecar suffix `*.checkpoint_meta.json` (renaming `sim2real_pick_place/rl/checkpoint.py` helpers to `meta_path_for()`, `write_sim2real_checkpoint_meta()`, `validate_sim2real_checkpoint_meta()`, and `require_meta`, and renaming offline D435 replay capture metadata in `perception.py` to `capture_meta.json`).
 
 ## [0.1.1] — 2026-12-25
