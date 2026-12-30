@@ -1,4 +1,4 @@
-"""Contract tests for Force-Free Asymmetric PPO Sim2Real RL environment."""
+"""Environment tests for Force-Free Asymmetric PPO Sim2Real RL environment."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ def test_rl_package_has_no_forbidden_imports() -> None:
     assert not violations, "Forbidden imports in rl/:\n" + "\n".join(violations)
 
 
-def test_env_contract_zero_force_leakage_and_rollout() -> None:
+def test_env_zero_force_leakage_and_rollout() -> None:
     from examples.rl.sim2real_pick_place.rl.env import (
         NUM_ACTIONS,
         NUM_CRITIC_OBS,
@@ -73,7 +73,7 @@ def test_env_contract_zero_force_leakage_and_rollout() -> None:
         assert "log" in extras
 
 
-def test_env_contract_robotiq_2f_85_zero_force_leakage_and_rollout() -> None:
+def test_env_robotiq_2f_85_zero_force_leakage_and_rollout() -> None:
     from examples.rl.sim2real_pick_place.rl.env import (
         NUM_ACTIONS,
         NUM_CRITIC_OBS,

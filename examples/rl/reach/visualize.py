@@ -48,11 +48,11 @@ from ufactory.training import (
 from ufactory.visualization.glb import glb_pbr_surfaces, glb_view_surface
 
 from .config import (
-    REACH_ACTION_CONTRACT,
+    REACH_ACTION_MODE,
+    REACH_ENV_CHECK_KEYS,
     REACH_RL_ROBOTS,
-    REACH_RUNTIME_ENV_CONTRACT_KEYS,
     build_reach_task_configs,
-    validate_reach_checkpoint_contract,
+    validate_reach_checkpoint,
 )
 from .realtime_env import RealtimeReachEnv
 from .realtime_viewer import RealtimeClock, shutdown, start_viewer, warmup
@@ -107,9 +107,9 @@ def main() -> None:
             expected_task="reach",
             expected_robot_key=robot_config.robot.key,
             expected_env=expected_env,
-            expected_action_contract=REACH_ACTION_CONTRACT,
-            env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
-            task_validator=validate_reach_checkpoint_contract,
+            expected_action_mode=REACH_ACTION_MODE,
+            env_keys=REACH_ENV_CHECK_KEYS,
+            task_validator=validate_reach_checkpoint,
         )
     else:
         _loaded = None
@@ -120,9 +120,9 @@ def main() -> None:
             expected_robot_key=robot_config.robot.key,
             expected_env=expected_env,
             expected_framework="sb3",
-            expected_action_contract=REACH_ACTION_CONTRACT,
-            env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
-            task_validator=validate_reach_checkpoint_contract,
+            expected_action_mode=REACH_ACTION_MODE,
+            env_keys=REACH_ENV_CHECK_KEYS,
+            task_validator=validate_reach_checkpoint,
         )
     env_cfg = dict(artifact["env"])
     env_cfg["num_envs"] = args.num_envs
@@ -175,9 +175,9 @@ def main() -> None:
                     expected_task="reach",
                     expected_robot_key=robot_config.robot.key,
                     expected_env=expected_env,
-                    expected_action_contract=REACH_ACTION_CONTRACT,
-                    env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
-                    task_validator=validate_reach_checkpoint_contract,
+                    expected_action_mode=REACH_ACTION_MODE,
+                    env_keys=REACH_ENV_CHECK_KEYS,
+                    task_validator=validate_reach_checkpoint,
                 )
                 policy = sb3_inference_policy(model, device=gs.device, vec_normalize=vec_stats, deterministic=True)
 

@@ -37,7 +37,7 @@ from ufactory.visualization.robot_viewer import setup_arm_pd
 
 from .config import (
     HOME_EE_POS,
-    PICK_PLACE_ACTION_CONTRACT,
+    PICK_PLACE_ACTION_MODE,
     PICK_PLACE_CONTROL,
     PICK_PLACE_ENV_VERSION,
     PICK_PLACE_NUM_ACTIONS,
@@ -413,7 +413,7 @@ class XArm6PickPlaceEnv:
     def training_state_dict(self) -> dict[str, Any]:
         return {
             "format_version": 5,
-            "action_contract": PICK_PLACE_ACTION_CONTRACT,
+            "action_mode": PICK_PLACE_ACTION_MODE,
             "total_env_steps": int(self.total_env_steps),
         }
 
@@ -421,7 +421,7 @@ class XArm6PickPlaceEnv:
         if (
             not isinstance(state, dict)
             or state.get("format_version") != 5
-            or state.get("action_contract") != PICK_PLACE_ACTION_CONTRACT
+            or state.get("action_mode") != PICK_PLACE_ACTION_MODE
         ):
             raise ValueError("checkpoint environment state is incompatible with v5; retrain the policy")
         self.total_env_steps = int(state.get("total_env_steps", 0))
@@ -1088,7 +1088,7 @@ class XArm6PickPlaceEnv:
     def get_observations(self) -> torch.Tensor:
         """70 policy inputs: measured state, command error, contacts and history.
 
-        v5 pure-sim (0.4.0) contract: optional ``contact_force_sensor``
+        v5 pure-sim (0.4.0) spec: optional ``contact_force_sensor``
         imperfections perturb only ``obs_forces`` (dims 45-46); ``finger_contact``
         (dims 47-48) and episode phase flags remain instant ground-truth
         privileged observations, so delayed sensor options are not a strict
@@ -1151,5 +1151,5 @@ class XArm6PickPlaceEnv:
             dim=-1,
         )
         if obs.shape != (self.num_envs, self.num_obs):
-            raise RuntimeError(f"pick-place observation contract mismatch: {tuple(obs.shape)}")
+            raise RuntimeError(f"pick-place observation shape mismatch: {tuple(obs.shape)}")
         return obs

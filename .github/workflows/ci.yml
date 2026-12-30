@@ -49,5 +49,5 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install "torch>=2.8" --index-url https://download.pytorch.org/whl/cpu
           python -m pip install -e ".[rl,dev]"
-      - name: CPU contract and docs tests
+      - name: CPU unit and docs tests
         run: pytest tests/ -m "not gpu and not slow and not integration and not display and not hardware" -q

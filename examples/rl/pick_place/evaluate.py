@@ -35,11 +35,11 @@ from ufactory.training import (
 )
 
 from .config import (
+    PICK_PLACE_ENV_CHECK_KEYS,
     PICK_PLACE_RL_ROBOTS,
-    PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
     build_pick_place_task_configs,
     load_pick_place_rl_robot_config,
-    validate_pick_place_checkpoint_contract,
+    validate_pick_place_checkpoint,
 )
 from .env import SUBSTEPS, XArm6PickPlaceEnv
 from .expert import PickPlaceExpert
@@ -247,8 +247,8 @@ def main() -> None:
                 expected_task="pick_place",
                 expected_robot_key=robot_config.robot.key,
                 expected_env=expected_env,
-                env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
-                task_validator=validate_pick_place_checkpoint_contract,
+                env_keys=PICK_PLACE_ENV_CHECK_KEYS,
+                task_validator=validate_pick_place_checkpoint,
             )
         else:
             check_sb3_installed()
@@ -259,8 +259,8 @@ def main() -> None:
                 expected_robot_key=robot_config.robot.key,
                 expected_env=expected_env,
                 expected_framework="sb3",
-                env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
-                task_validator=validate_pick_place_checkpoint_contract,
+                env_keys=PICK_PLACE_ENV_CHECK_KEYS,
+                task_validator=validate_pick_place_checkpoint,
             )
         env_cfg = deepcopy(artifact["env"])
         reward_cfg = deepcopy(artifact["reward"])
@@ -328,8 +328,8 @@ def main() -> None:
             expected_task="pick_place",
             expected_robot_key=robot_config.robot.key,
             expected_env=expected_env,
-            env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
-            task_validator=validate_pick_place_checkpoint_contract,
+            env_keys=PICK_PLACE_ENV_CHECK_KEYS,
+            task_validator=validate_pick_place_checkpoint,
         )
         policy = sb3_inference_policy(model, device=gs.device, vec_normalize=vec_stats, deterministic=True)
 

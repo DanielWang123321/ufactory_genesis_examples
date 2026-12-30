@@ -529,7 +529,7 @@ def test_load_actor_only_requires_meta_and_weights_only(tmp_path: Path, monkeypa
     out = infer_action_deterministic(actor, np.zeros(33, dtype=np.float32), device="cpu")
     assert out.shape == (4,)
 
-    # Invalid metadata contract must fail BEFORE torch.load is invoked.
+    # Invalid metadata check must fail BEFORE torch.load is invoked.
     import json
 
     seen_kwargs.clear()

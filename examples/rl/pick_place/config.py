@@ -1,4 +1,4 @@
-"""Configuration, contract constants, and task-level checkpoint validation for pick-place RL."""
+"""Configuration, action-mode constants, and task-level checkpoint validation for pick-place RL."""
 
 from __future__ import annotations
 
@@ -16,14 +16,14 @@ PICK_PLACE_ENV_VERSION = 5
 PICK_PLACE_NUM_OBS = 70
 PICK_PLACE_NUM_ACTIONS = 4
 PICK_PLACE_CONTROL = "cartesian_and_g2_gap_increment"
-PICK_PLACE_ACTION_CONTRACT = "cartesian_and_g2_gap_delta_v5"
+PICK_PLACE_ACTION_MODE = "cartesian_and_g2_gap_delta_v5"
 PICK_PLACE_RL_ROBOTS = ("xarm6", "xarm6_1305")
 # RL keeps the post-solve no-slip PGS pass off (noslip_iterations=5 slows a 512-env
 # batch ~3.5x on an RTX 5090). Tangential contact stability is handled directly by
 # the elliptic Signorini Newton solver configuration.
 PICK_PLACE_RL_NOSLIP_ITERATIONS = 0
 
-PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS: tuple[str, ...] = (
+PICK_PLACE_ENV_CHECK_KEYS: tuple[str, ...] = (
     "physics_model",
     "g2",
     "g2_physics",
@@ -337,11 +337,11 @@ def build_pick_place_task_configs(
     return env_cfg, deepcopy(recipe["reward"]), robot_cfg
 
 
-def validate_pick_place_checkpoint_contract(
+def validate_pick_place_checkpoint(
     config: Mapping[str, Any],
     meta: CheckpointMeta,
 ) -> None:
-    """Enforce pick-place v5 action contract and G2 physics profile on checkpoints."""
+    """Enforce pick-place v5 action mode and G2 physics profile on checkpoints."""
 
     env = config["env"]
     if config.get("task") == "pick_place":
@@ -349,7 +349,7 @@ def validate_pick_place_checkpoint_contract(
             raise ArtifactError(
                 "pick-place environment v5 switched contact reads to native ContactForce sensors; retrain the policy"
             )
-        if meta.executor_action_contract != PICK_PLACE_ACTION_CONTRACT:
-            raise ArtifactError("checkpoint artifact mismatch: pick-place v5 action contract (retrain the policy)")
+        if meta.action_mode != PICK_PLACE_ACTION_MODE:
+            raise ArtifactError("checkpoint artifact mismatch: pick-place v5 action mode (retrain the policy)")
         if env.get("physics_model") != G2_PHYSICS_MODEL:
             raise ArtifactError("checkpoint artifact mismatch: G2 physics version (retrain the policy)")

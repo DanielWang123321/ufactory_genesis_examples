@@ -10,7 +10,7 @@ import torch
 import yaml
 
 SIM2REAL_TASK_NAME = "sim2real_pick_place"
-SIM2REAL_ACTION_CONTRACT = "cartesian_xyz_and_g2_gap_delta_v1"
+SIM2REAL_ACTION_MODE = "cartesian_xyz_and_g2_gap_delta_v1"
 SIM2REAL_POLICY_OBS_DIM = 33
 SIM2REAL_ACTION_DIM = 4
 
@@ -25,16 +25,16 @@ def write_sim2real_checkpoint_meta(
     resolved_config_path: str | Path,
     observation_dim: int = SIM2REAL_POLICY_OBS_DIM,
     action_dim: int = SIM2REAL_ACTION_DIM,
-    action_contract: str = SIM2REAL_ACTION_CONTRACT,
+    action_mode: str = SIM2REAL_ACTION_MODE,
 ) -> Path:
-    """Write contract metadata beside a Sim2Real RSL-RL checkpoint."""
+    """Write metadata beside a Sim2Real RSL-RL checkpoint."""
     ckpt = Path(checkpoint_path).resolve()
     cfg_path = Path(resolved_config_path).resolve()
     if not ckpt.is_file():
         raise FileNotFoundError(f"checkpoint not found: {ckpt}")
     if not cfg_path.is_file():
         raise FileNotFoundError(f"resolved config not found: {cfg_path}")
-    payload = {
+    meta_dict = {
         "format_version": 1,
         "task": SIM2REAL_TASK_NAME,
         "framework": "rsl_rl",
@@ -42,10 +42,10 @@ def write_sim2real_checkpoint_meta(
         "config_file": cfg_path.name,
         "observation_dim": int(observation_dim),
         "action_dim": int(action_dim),
-        "executor_action_contract": str(action_contract),
+        "action_mode": str(action_mode),
     }
     target = meta_path_for(ckpt)
-    target.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    target.write_text(json.dumps(meta_dict, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return target
 
 
@@ -55,9 +55,9 @@ def validate_sim2real_checkpoint_meta(
     resolved_config_path: Path | None = None,
     expected_obs_dim: int = SIM2REAL_POLICY_OBS_DIM,
     expected_action_dim: int = SIM2REAL_ACTION_DIM,
-    expected_action_contract: str = SIM2REAL_ACTION_CONTRACT,
+    expected_action_mode: str = SIM2REAL_ACTION_MODE,
 ) -> dict[str, Any]:
-    """Verify checkpoint metadata contracts before any torch deserialization."""
+    """Verify checkpoint metadata before any torch deserialization."""
     ckpt = Path(checkpoint_path).resolve()
     mpath = meta_path_for(ckpt)
     if not mpath.is_file():
@@ -86,8 +86,9 @@ def validate_sim2real_checkpoint_meta(
         failures.append("observation_dim")
     if data.get("action_dim") != int(expected_action_dim):
         failures.append("action_dim")
-    if data.get("executor_action_contract") != str(expected_action_contract):
-        failures.append("executor_action_contract")
+    actual_mode = data.get("action_mode", data.get("executor_action_contract"))
+    if actual_mode != str(expected_action_mode):
+        failures.append("action_mode")
 
     if resolved_config_path is not None:
         cfg_path = resolved_config_path.resolve()
@@ -161,11 +162,11 @@ def validate_and_load_sim2real_checkpoint(
             expected_action_dim=num_actions,
         )
 
-    payload = torch.load(str(ckpt), map_location=device, weights_only=True)
-    if not isinstance(payload, dict):
+    ckpt_data = torch.load(str(ckpt), map_location=device, weights_only=True)
+    if not isinstance(ckpt_data, dict):
         raise ValueError(f"Sim2Real checkpoint payload must be a dict: {ckpt}")
-    if "actor_state_dict" not in payload:
+    if "actor_state_dict" not in ckpt_data:
         raise KeyError(f"checkpoint missing 'actor_state_dict': {ckpt}")
-    if require_critic and "critic_state_dict" not in payload:
+    if require_critic and "critic_state_dict" not in ckpt_data:
         raise KeyError(f"checkpoint missing 'critic_state_dict': {ckpt}")
-    return payload, cfg, meta
+    return ckpt_data, cfg, meta

@@ -1,4 +1,4 @@
-"""Configuration, control limits, and checkpoint contract validation for the reach RL task."""
+"""Configuration, control limits, and checkpoint validation for the reach RL task."""
 
 from __future__ import annotations
 
@@ -15,10 +15,10 @@ from ufactory.training import ArtifactError, CheckpointMeta, load_training_recip
 
 REACH_ENV_VERSION = 3
 REACH_SUCCESS_DISTANCE_M = 0.005
-REACH_ACTION_CONTRACT = "normalized_joint_position_delta"
+REACH_ACTION_MODE = "normalized_joint_position_delta"
 REACH_RL_ROBOTS = tuple(robot_cli_choices())
 
-REACH_RUNTIME_ENV_CONTRACT_KEYS: tuple[str, ...] = (
+REACH_ENV_CHECK_KEYS: tuple[str, ...] = (
     "task_name",
     "env_version",
     "num_obs",
@@ -148,11 +148,11 @@ def build_reach_task_configs(
     return env_cfg, deepcopy(recipe["reward"]), robot_cfg
 
 
-def validate_reach_checkpoint_contract(
+def validate_reach_checkpoint(
     config: Mapping[str, Any],
     meta: CheckpointMeta,
 ) -> None:
-    """Enforce reach v3 environment version, action contract, and 5 mm success threshold."""
+    """Enforce reach v3 environment version, action mode, and 5 mm success threshold."""
 
     env = config["env"]
     if config.get("task") == "reach":
@@ -160,10 +160,10 @@ def validate_reach_checkpoint_contract(
             raise ArtifactError(
                 "reach environment version changed (3 * dof + 6 observations, accumulated commands); retrain the policy"
             )
-        if meta.executor_action_contract != REACH_ACTION_CONTRACT:
+        if meta.action_mode != REACH_ACTION_MODE:
             raise ArtifactError(
-                f"checkpoint artifact mismatch: reach action contract must be {REACH_ACTION_CONTRACT!r}, "
-                f"got {meta.executor_action_contract!r}"
+                f"checkpoint artifact mismatch: reach action mode must be {REACH_ACTION_MODE!r}, "
+                f"got {meta.action_mode!r}"
             )
         if env.get("success_distance_m") != REACH_SUCCESS_DISTANCE_M:
             raise ArtifactError("checkpoint artifact mismatch: reach success_distance_m (5 mm required)")

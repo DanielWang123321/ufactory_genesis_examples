@@ -42,17 +42,17 @@ from ufactory.training import (
 from ufactory.training.env_setup import prepare_log_dir
 
 from .config import (
-    PICK_PLACE_ACTION_CONTRACT,
+    PICK_PLACE_ACTION_MODE,
+    PICK_PLACE_ENV_CHECK_KEYS,
     PICK_PLACE_RL_ROBOTS,
-    PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
     build_pick_place_task_configs,
     load_pick_place_rl_robot_config,
-    validate_pick_place_checkpoint_contract,
+    validate_pick_place_checkpoint,
 )
 from .env import XArm6PickPlaceEnv
 from .evaluate import acceptance_passed, checkpoint_score, evaluate, save_results
 
-EXECUTOR_ACTION_CONTRACT = PICK_PLACE_ACTION_CONTRACT
+ACTION_MODE = PICK_PLACE_ACTION_MODE
 
 
 def _checkpoint_iteration(path: Path) -> int:
@@ -238,8 +238,8 @@ def main() -> None:
                 expected_task="pick_place",
                 expected_robot_key=robot_config.robot.key,
                 expected_env=env_cfg,
-                env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
-                task_validator=validate_pick_place_checkpoint_contract,
+                env_keys=PICK_PLACE_ENV_CHECK_KEYS,
+                task_validator=validate_pick_place_checkpoint,
             )
         else:
             resume_config, resume_meta = validate_checkpoint_artifacts(
@@ -249,8 +249,8 @@ def main() -> None:
                 expected_robot_key=robot_config.robot.key,
                 expected_env=env_cfg,
                 expected_framework="sb3",
-                env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
-                task_validator=validate_pick_place_checkpoint_contract,
+                env_keys=PICK_PLACE_ENV_CHECK_KEYS,
+                task_validator=validate_pick_place_checkpoint,
             )
             resume_algo = (resume_meta.algorithm or str(resume_config["train"].get("algorithm", "PPO"))).strip().upper()
             if resume_algo != str(train_cfg["algorithm"]).strip().upper():
@@ -320,7 +320,7 @@ def main() -> None:
                 runner_cfg,
                 log_dir=str(log_dir),
                 device=gs.device,
-                executor_action_contract=EXECUTOR_ACTION_CONTRACT,
+                action_mode=ACTION_MODE,
             )
             runner.checkpoint_training_config = training_config
             runner.checkpoint_env = env
@@ -381,8 +381,8 @@ def main() -> None:
                     expected_task="pick_place",
                     expected_robot_key=robot_config.robot.key,
                     expected_env=env_cfg,
-                    env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
-                    task_validator=validate_pick_place_checkpoint_contract,
+                    env_keys=PICK_PLACE_ENV_CHECK_KEYS,
+                    task_validator=validate_pick_place_checkpoint,
                 )
                 if vec_norm is not None and vec_stats is not None:
                     apply_vec_normalize_stats(vec_norm, vec_stats)
@@ -402,7 +402,7 @@ def main() -> None:
             callback = ArtifactCheckpointCallback(
                 log_dir=log_dir,
                 training_config=training_config,
-                executor_action_contract=EXECUTOR_ACTION_CONTRACT,
+                action_mode=ACTION_MODE,
                 save_interval=int(train_cfg["save_interval"]),
                 start_iteration=start_iteration,
                 iteration_timesteps=int(num_envs) * int(train_cfg["n_steps"]),
@@ -419,7 +419,7 @@ def main() -> None:
                     model,
                     log_dir / "model_best.zip",
                     training_config=training_config,
-                    executor_action_contract=EXECUTOR_ACTION_CONTRACT,
+                    action_mode=ACTION_MODE,
                     vec_normalize=vec_norm,
                     algorithm=str(train_cfg["algorithm"]),
                 )
@@ -519,7 +519,7 @@ def main() -> None:
                 model,
                 log_dir / "model_final.zip",
                 training_config=training_config,
-                executor_action_contract=EXECUTOR_ACTION_CONTRACT,
+                action_mode=ACTION_MODE,
                 vec_normalize=vec_norm,
                 algorithm=str(train_cfg["algorithm"]),
             )

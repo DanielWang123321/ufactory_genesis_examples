@@ -16,9 +16,9 @@ from numpy.typing import NDArray
 from PIL import Image
 from ufactory.cameras import (
     CameraIntrinsics,
-    canonical_genesis_intrinsics,
-    compute_canonical_rectify_maps,
+    compute_rectify_maps,
     deproject_pixels,
+    genesis_pinhole_intrinsics,
     genesis_vfov_from_intrinsics,
     project_points,
     rectify_depth,
@@ -249,7 +249,7 @@ def _empty_observation_failure_reason(
     return None
 
 
-def _canonical_maps_key(intr: CameraIntrinsics) -> tuple[int, int, float, float, float, float, str, tuple[float, ...]]:
+def _rectify_maps_key(intr: CameraIntrinsics) -> tuple[int, int, float, float, float, float, str, tuple[float, ...]]:
     return (
         intr.width,
         intr.height,
@@ -262,24 +262,24 @@ def _canonical_maps_key(intr: CameraIntrinsics) -> tuple[int, int, float, float,
     )
 
 
-def _canonicalize_frame(
+def _rectify_frame(
     rgb: NDArray[np.uint8],
     depth_m: NDArray[np.float32],
     intr: CameraIntrinsics,
     cache: dict[tuple[Any, ...], tuple[Any, CameraIntrinsics]],
 ) -> tuple[NDArray[np.uint8], NDArray[np.float32], CameraIntrinsics]:
-    key = _canonical_maps_key(intr)
+    key = _rectify_maps_key(intr)
     entry = cache.get(key)
     if entry is None:
         fov_v = genesis_vfov_from_intrinsics(intr)
-        canon_intr = canonical_genesis_intrinsics(intr.width, intr.height, fov_v)
-        maps = compute_canonical_rectify_maps(intr, canon_intr)
-        entry = (maps, canon_intr)
+        pinhole_intr = genesis_pinhole_intrinsics(intr.width, intr.height, fov_v)
+        maps = compute_rectify_maps(intr, pinhole_intr)
+        entry = (maps, pinhole_intr)
         cache[key] = entry
-    maps, canon_intr = entry
+    maps, pinhole_intr = entry
     rgb_r = rectify_rgb(rgb, maps)
     depth_r = rectify_depth(depth_m, maps)
-    return rgb_r, depth_r, canon_intr
+    return rgb_r, depth_r, pinhole_intr
 
 
 class TabletopCubePerceptor:
@@ -299,7 +299,7 @@ class TabletopCubePerceptor:
         rectify: bool = True,
     ) -> CubeDetection:
         if rectify:
-            rgb_use, depth_use, intr_use = _canonicalize_frame(rgb, depth_m, intr, self._rect_cache)
+            rgb_use, depth_use, intr_use = _rectify_frame(rgb, depth_m, intr, self._rect_cache)
         else:
             rgb_use, depth_use, intr_use = rgb, depth_m, intr
 

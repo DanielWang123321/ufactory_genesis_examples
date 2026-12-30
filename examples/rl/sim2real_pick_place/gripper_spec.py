@@ -181,7 +181,7 @@ _SPECS: dict[str, Sim2RealGripperSpec] = {
 
 
 def get_gripper_spec(gripper: str = DEFAULT_GRIPPER) -> Sim2RealGripperSpec:
-    """Resolve canonical Sim2Real gripper spec for ``gripper_g2`` or ``robotiq_2f_85``."""
+    """Resolve Sim2Real gripper spec for ``gripper_g2`` or ``robotiq_2f_85``."""
     key = str(gripper).strip()
     if key == "g2":
         key = "gripper_g2"

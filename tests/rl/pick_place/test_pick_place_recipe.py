@@ -1,4 +1,4 @@
-"""Canonical recipe and entry-point contract tests for examples/rl/pick_place."""
+"""Default recipe and entry-point tests for examples/rl/pick_place."""
 
 from __future__ import annotations
 
@@ -46,7 +46,7 @@ GRASP_RECIPE = _PICK_PLACE_EXAMPLE / "recipe.yaml"
         (("train", "num_steps_per_env"), 32),
     ),
 )
-def test_canonical_recipe_contract(key_path: tuple[str, ...], expected: object) -> None:
+def test_default_recipe_values(key_path: tuple[str, ...], expected: object) -> None:
     value = load_training_recipe(GRASP_RECIPE)
     for key in key_path:
         value = value[key]
@@ -69,7 +69,7 @@ def test_public_entries_are_module_only_and_never_use_unsafe_rsl_loading() -> No
     assert 'ROOT / "outputs" / "rl" / "pick_place"' in combined
 
 
-def test_no_legacy_checkpoint_or_random_start_contract_is_published() -> None:
+def test_no_legacy_checkpoint_or_random_start_is_published() -> None:
     for readme in (_PICK_PLACE_EXAMPLE / "README.md", _PICK_PLACE_EXAMPLE / "README_zh.md"):
         text = readme.read_text(encoding="utf-8")
         assert "model_199" not in text

@@ -38,11 +38,11 @@ from ufactory.training import (
 )
 
 from .config import (
-    REACH_ACTION_CONTRACT,
+    REACH_ACTION_MODE,
+    REACH_ENV_CHECK_KEYS,
     REACH_RL_ROBOTS,
-    REACH_RUNTIME_ENV_CONTRACT_KEYS,
     build_reach_task_configs,
-    validate_reach_checkpoint_contract,
+    validate_reach_checkpoint,
 )
 from .env import ReachEnv
 from .evaluation import evaluate_fixed_targets, sample_reach_targets, summarize_reach_reports
@@ -68,9 +68,9 @@ def _build_sb3_policy(bundle: dict[str, Any], *, device: Any) -> Any:
         expected_task="reach",
         expected_robot_key=bundle["artifact"]["robot_key"],
         expected_env=bundle["expected_env"],
-        expected_action_contract=REACH_ACTION_CONTRACT,
-        env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
-        task_validator=validate_reach_checkpoint_contract,
+        expected_action_mode=REACH_ACTION_MODE,
+        env_keys=REACH_ENV_CHECK_KEYS,
+        task_validator=validate_reach_checkpoint,
     )
     return sb3_inference_policy(model, device=device, vec_normalize=vec_stats, deterministic=True)
 
@@ -179,9 +179,9 @@ def _load_checkpoint_bundles(args: argparse.Namespace, seeds: list[int]) -> tupl
                 expected_task="reach",
                 expected_robot_key=robot_config.robot.key,
                 expected_env=expected_env,
-                expected_action_contract=REACH_ACTION_CONTRACT,
-                env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
-                task_validator=validate_reach_checkpoint_contract,
+                expected_action_mode=REACH_ACTION_MODE,
+                env_keys=REACH_ENV_CHECK_KEYS,
+                task_validator=validate_reach_checkpoint,
             )
         else:
             check_sb3_installed()
@@ -193,9 +193,9 @@ def _load_checkpoint_bundles(args: argparse.Namespace, seeds: list[int]) -> tupl
                 expected_robot_key=robot_config.robot.key,
                 expected_env=expected_env,
                 expected_framework="sb3",
-                expected_action_contract=REACH_ACTION_CONTRACT,
-                env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
-                task_validator=validate_reach_checkpoint_contract,
+                expected_action_mode=REACH_ACTION_MODE,
+                env_keys=REACH_ENV_CHECK_KEYS,
+                task_validator=validate_reach_checkpoint,
             )
         env_cfg = deepcopy(artifact["env"])
         reward_cfg = deepcopy(artifact["reward"])

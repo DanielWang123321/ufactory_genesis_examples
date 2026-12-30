@@ -581,7 +581,7 @@ def _write_dummy_reach_checkpoint(directory: Path) -> Path:
     write_checkpoint_meta(
         checkpoint,
         training_config=load_training_config(config_path),
-        executor_action_contract="normalized_joint_position_delta",
+        action_mode="normalized_joint_position_delta",
     )
     return checkpoint
 
@@ -678,7 +678,7 @@ def test_evaluate_batches_multiple_checkpoints_and_seeds_on_single_env(tmp_path,
     write_checkpoint_meta(
         ckpt_b,
         training_config=load_training_config(ckpt_dir / "config.yaml"),
-        executor_action_contract="normalized_joint_position_delta",
+        action_mode="normalized_joint_position_delta",
     )
 
     env_builds = []

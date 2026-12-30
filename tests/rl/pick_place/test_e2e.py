@@ -17,9 +17,9 @@ from ufactory.training import (
 )
 
 from examples.rl.pick_place.config import (
-    PICK_PLACE_ACTION_CONTRACT,
-    PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
-    validate_pick_place_checkpoint_contract,
+    PICK_PLACE_ACTION_MODE,
+    PICK_PLACE_ENV_CHECK_KEYS,
+    validate_pick_place_checkpoint,
 )
 
 
@@ -341,32 +341,32 @@ def test_get_observations_uses_obs_forces_without_polluting_ground_truth(monkeyp
     torch.testing.assert_close(obs[:, 45:47], (env.obs_forces / 20).clamp(0, 1))
 
 
-def artifact(tmp_path: Path, env: dict, contract: str):
+def artifact(tmp_path: Path, env: dict, action_mode: str):
     torch = pytest.importorskip("torch")
     config = tmp_path / "config.yaml"
     write_training_config(config, task="pick_place", robot_key="xarm6_1305", env=env, reward={}, robot={}, train={})
     checkpoint = tmp_path / "model_0.pt"
     torch.save({"actor_state_dict": {}, "critic_state_dict": {}}, checkpoint)
-    write_checkpoint_meta(checkpoint, training_config=load_training_config(config), executor_action_contract=contract)
+    write_checkpoint_meta(checkpoint, training_config=load_training_config(config), action_mode=action_mode)
     return checkpoint, config
 
 
 def test_old_phase_checkpoint_requires_retraining(tmp_path):
-    for old_ver, old_obs, old_contract in (
+    for old_ver, old_obs, old_action_mode in (
         (2, 42, "phase_guarded_cartesian_and_g2_gap_delta"),
         (3, 70, "cartesian_and_g2_gap_delta_v3"),
         (4, 70, "cartesian_and_g2_gap_delta_v4"),
     ):
         env = {"env_version": old_ver, "num_obs": old_obs, "num_actions": 4, "physics_model": G2_PHYSICS_MODEL}
-        checkpoint, config = artifact(tmp_path, env, old_contract)
+        checkpoint, config = artifact(tmp_path, env, old_action_mode)
         with pytest.raises(ArtifactError, match="v5.*retrain"):
             validate_checkpoint_artifacts(
                 checkpoint,
                 config,
                 expected_task="pick_place",
                 expected_env={"env_version": 5},
-                env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
-                task_validator=validate_pick_place_checkpoint_contract,
+                env_keys=PICK_PLACE_ENV_CHECK_KEYS,
+                task_validator=validate_pick_place_checkpoint,
             )
 
 
@@ -379,7 +379,7 @@ def test_old_phase_checkpoint_requires_retraining(tmp_path):
         ("contact_force_sensor", {"delay": 0.02, "noise": 0.05}),
     ],
 )
-def test_v3_control_contract_is_validated(tmp_path, field, value):
+def test_v3_control_settings_are_validated(tmp_path, field, value):
     env = {
         "task_name": "pick_place",
         "env_version": 5,
@@ -390,7 +390,7 @@ def test_v3_control_contract_is_validated(tmp_path, field, value):
         "control": "cartesian_and_g2_gap_increment",
         "physics_model": G2_PHYSICS_MODEL,
     }
-    checkpoint, config = artifact(tmp_path, env, PICK_PLACE_ACTION_CONTRACT)
+    checkpoint, config = artifact(tmp_path, env, PICK_PLACE_ACTION_MODE)
     expected = deepcopy(env)
     expected[field] = value
     with pytest.raises(ArtifactError, match="runtime config body"):
@@ -399,8 +399,8 @@ def test_v3_control_contract_is_validated(tmp_path, field, value):
             config,
             expected_task="pick_place",
             expected_env=expected,
-            env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
-            task_validator=validate_pick_place_checkpoint_contract,
+            env_keys=PICK_PLACE_ENV_CHECK_KEYS,
+            task_validator=validate_pick_place_checkpoint,
         )
 
 
@@ -413,16 +413,16 @@ def test_v3_checkpoint_meta_rejects_wrong_executor(tmp_path):
         "physics_model": G2_PHYSICS_MODEL,
     }
     checkpoint, config = artifact(tmp_path, env, "guarded")
-    with pytest.raises(ArtifactError, match="action contract"):
+    with pytest.raises(ArtifactError, match="action mode"):
         validate_checkpoint_artifacts(
             checkpoint,
             config,
             expected_task="pick_place",
-            task_validator=validate_pick_place_checkpoint_contract,
+            task_validator=validate_pick_place_checkpoint,
         )
 
 
-def test_v3_checkpoint_loads_when_contract_matches(tmp_path):
+def test_v3_checkpoint_loads_when_metadata_matches(tmp_path):
     from ufactory.training import validate_and_load_rsl_checkpoint
 
     from examples.rl.pick_place.config import build_pick_place_task_configs
@@ -433,18 +433,18 @@ def test_v3_checkpoint_loads_when_contract_matches(tmp_path):
     assert expected["sim_rate_hz"] == pytest.approx(250.0)
     assert expected["g2_physics"]["rate_hz"] == 250.0
     assert expected["constraint_time_constant_s"] == pytest.approx(0.005)
-    checkpoint, config = artifact(tmp_path, expected, PICK_PLACE_ACTION_CONTRACT)
+    checkpoint, config = artifact(tmp_path, expected, PICK_PLACE_ACTION_MODE)
     state, saved, meta = validate_and_load_rsl_checkpoint(
         checkpoint,
         config,
         expected_task="pick_place",
         expected_env=expected,
-        env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
-        task_validator=validate_pick_place_checkpoint_contract,
+        env_keys=PICK_PLACE_ENV_CHECK_KEYS,
+        task_validator=validate_pick_place_checkpoint,
     )
     assert state == {"actor_state_dict": {}, "critic_state_dict": {}}
     assert saved["env"] == expected
-    assert meta.executor_action_contract == PICK_PLACE_ACTION_CONTRACT
+    assert meta.action_mode == PICK_PLACE_ACTION_MODE
 
 
 def test_public_pick_place_policy_samples_stay_finite_and_bounded() -> None:
@@ -1311,7 +1311,7 @@ def test_pick_place_sb3_config_checkpoint_and_inference(tmp_path: Path, monkeypa
         model,
         tmp_path / "model_0.zip",
         training_config=loaded_cfg,
-        executor_action_contract=PICK_PLACE_ACTION_CONTRACT,
+        action_mode=PICK_PLACE_ACTION_MODE,
         vec_normalize=vec_norm,
         algorithm="PPO",
     )
@@ -1322,8 +1322,8 @@ def test_pick_place_sb3_config_checkpoint_and_inference(tmp_path: Path, monkeypa
         expected_task="pick_place",
         expected_robot_key="xarm6_1305",
         expected_env=expected_env,
-        env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
-        task_validator=validate_pick_place_checkpoint_contract,
+        env_keys=PICK_PLACE_ENV_CHECK_KEYS,
+        task_validator=validate_pick_place_checkpoint,
     )
     assert meta.framework == "sb3"
     policy = sb3_inference_policy(restored_model, device="cpu", vec_normalize=vec_stats, deterministic=True)
@@ -1345,8 +1345,8 @@ def test_pick_place_sb3_config_checkpoint_and_inference(tmp_path: Path, monkeypa
             expected_task="pick_place",
             expected_robot_key="xarm6_1305",
             expected_env=tampered_env,
-            env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
-            task_validator=validate_pick_place_checkpoint_contract,
+            env_keys=PICK_PLACE_ENV_CHECK_KEYS,
+            task_validator=validate_pick_place_checkpoint,
         )
 
 

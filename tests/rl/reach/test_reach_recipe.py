@@ -1,4 +1,4 @@
-"""Canonical recipe contract test for examples/rl/reach."""
+"""Default recipe test for examples/rl/reach."""
 
 from __future__ import annotations
 

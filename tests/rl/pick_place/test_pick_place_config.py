@@ -1,4 +1,4 @@
-"""Strict pick-place RL task configuration, runtime override, and checkpoint contract tests."""
+"""Strict pick-place RL task configuration, runtime override, and checkpoint validation tests."""
 
 from __future__ import annotations
 

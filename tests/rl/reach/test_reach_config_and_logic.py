@@ -14,18 +14,18 @@ from ufactory.robots import robot_urdf
 from ufactory.simulation.bio_g2_adapter import axis_rotation, origin_transform
 from ufactory.training import (
     ArtifactError,
+    extract_env_params,
     load_training_config,
-    runtime_env_contract,
     validate_checkpoint_artifacts,
     write_checkpoint_meta,
     write_training_config,
 )
 
 from examples.rl.reach.config import (
-    REACH_RUNTIME_ENV_CONTRACT_KEYS,
+    REACH_ENV_CHECK_KEYS,
     build_reach_task_configs,
     effective_max_joint_delta_rad,
-    validate_reach_checkpoint_contract,
+    validate_reach_checkpoint,
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
@@ -95,7 +95,7 @@ def _urdf_ee_transform(
 
 
 @pytest.mark.parametrize(
-    ("robot", "canonical", "urdf", "lower", "upper"),
+    ("robot", "robot_key", "urdf", "lower", "upper"),
     (
         ("xarm5", "xarm5_1305", "xarm5_1305.urdf", (0.15, -0.30, 0.05), (0.55, 0.30, 0.50)),
         ("xarm6", "xarm6_1305", "xarm6_1305.urdf", (0.15, -0.30, 0.05), (0.55, 0.30, 0.50)),
@@ -106,13 +106,13 @@ def _urdf_ee_transform(
 )
 def test_reach_runtime_config_uses_the_bare_arm_and_target_box(
     robot: str,
-    canonical: str,
+    robot_key: str,
     urdf: str,
     lower: tuple[float, float, float],
     upper: tuple[float, float, float],
 ) -> None:
     config = load_robot_config(robot, task="reach")
-    assert config.robot.key == canonical
+    assert config.robot.key == robot_key
     assert config.robot.urdf == urdf
     assert config.gripper is None
     assert config.task.name == "reach"
@@ -122,7 +122,7 @@ def test_reach_runtime_config_uses_the_bare_arm_and_target_box(
     assert config.task.parameters["success_distance_m"] == pytest.approx(0.005)
     assert config.task.parameters["target_position_lower_m"] == lower
     assert config.task.parameters["target_position_upper_m"] == upper
-    assert f"assets/configs/tasks/robots/{canonical}_reach.yaml" in config.sources
+    assert f"assets/configs/tasks/robots/{robot_key}_reach.yaml" in config.sources
     ee_pose = _urdf_ee_transform(
         robot_urdf(config.robot.key, config.robot.urdf),
         config.robot.joint_names,
@@ -164,12 +164,12 @@ def test_reach_task_config_supports_all_robots_and_round_trips(
     assert robot_cfg["urdf_path"].endswith(urdf_suffix)
     assert len(robot_cfg["joint_names"]) == dof
     assert reward_cfg["reach"] == pytest.approx(1.0)
-    reach_contract = runtime_env_contract(env_cfg, keys=REACH_RUNTIME_ENV_CONTRACT_KEYS)
-    assert "max_joint_delta_rad" in reach_contract
-    assert "workspace_upper" not in reach_contract
+    reach_env = extract_env_params(env_cfg, keys=REACH_ENV_CHECK_KEYS)
+    assert "max_joint_delta_rad" in reach_env
+    assert "workspace_upper" not in reach_env
 
 
-def test_reach_training_config_keeps_the_runtime_contract(tmp_path: Path) -> None:
+def test_reach_training_config_keeps_env_params(tmp_path: Path) -> None:
     env_cfg, reward_cfg, robot_cfg = build_reach_task_configs("xarm6", recipe_path=RECIPE)
     target = tmp_path / "config.yaml"
     write_training_config(
@@ -183,8 +183,8 @@ def test_reach_training_config_keeps_the_runtime_contract(tmp_path: Path) -> Non
     )
     loaded = load_training_config(target)
     assert loaded["task"] == "reach"
-    assert runtime_env_contract(loaded["env"], keys=REACH_RUNTIME_ENV_CONTRACT_KEYS) == runtime_env_contract(
-        env_cfg, keys=REACH_RUNTIME_ENV_CONTRACT_KEYS
+    assert extract_env_params(loaded["env"], keys=REACH_ENV_CHECK_KEYS) == extract_env_params(
+        env_cfg, keys=REACH_ENV_CHECK_KEYS
     )
 
 
@@ -228,7 +228,7 @@ def test_legacy_reach_checkpoint_requests_retraining(tmp_path: Path) -> None:
     write_checkpoint_meta(
         checkpoint,
         training_config=load_training_config(config),
-        executor_action_contract="normalized_joint_position_delta",
+        action_mode="normalized_joint_position_delta",
     )
     with pytest.raises(ArtifactError, match="retrain"):
         validate_checkpoint_artifacts(
@@ -236,8 +236,8 @@ def test_legacy_reach_checkpoint_requests_retraining(tmp_path: Path) -> None:
             config,
             expected_task="reach",
             expected_env=env,
-            env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
-            task_validator=validate_reach_checkpoint_contract,
+            env_keys=REACH_ENV_CHECK_KEYS,
+            task_validator=validate_reach_checkpoint,
         )
 
 
@@ -254,14 +254,14 @@ def test_reach_checkpoint_rejects_non_5mm_success_distance(tmp_path: Path) -> No
     write_checkpoint_meta(
         checkpoint,
         training_config=load_training_config(config),
-        executor_action_contract="normalized_joint_position_delta",
+        action_mode="normalized_joint_position_delta",
     )
     with pytest.raises(ArtifactError, match="success_distance_m.*5 mm"):
         validate_checkpoint_artifacts(
             checkpoint,
             config,
             expected_task="reach",
-            task_validator=validate_reach_checkpoint_contract,
+            task_validator=validate_reach_checkpoint,
         )
 
 
@@ -314,7 +314,7 @@ def test_reach_checkpoint_is_decoupled_from_gripper_and_global_runtime_hash(tmp_
     write_checkpoint_meta(
         checkpoint,
         training_config=load_training_config(config),
-        executor_action_contract="normalized_joint_position_delta",
+        action_mode="normalized_joint_position_delta",
     )
     validated_cfg, meta = validate_checkpoint_artifacts(
         checkpoint,
@@ -322,8 +322,8 @@ def test_reach_checkpoint_is_decoupled_from_gripper_and_global_runtime_hash(tmp_
         expected_task="reach",
         expected_robot_key="xarm6_1305",
         expected_env=env,
-        env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
-        task_validator=validate_reach_checkpoint_contract,
+        env_keys=REACH_ENV_CHECK_KEYS,
+        task_validator=validate_reach_checkpoint,
     )
     assert validated_cfg["task"] == "reach"
     assert meta.robot_key == "xarm6_1305"
@@ -352,7 +352,7 @@ def test_legacy_32_substep_reach_checkpoint_requires_explicit_override(tmp_path:
     write_checkpoint_meta(
         legacy_50hz_ckpt,
         training_config=load_training_config(legacy_50hz_cfg),
-        executor_action_contract="normalized_joint_position_delta",
+        action_mode="normalized_joint_position_delta",
     )
     with pytest.raises(ArtifactError, match=r"sim_rate_hz.*substeps.*constraint_time_constant_s"):
         validate_checkpoint_artifacts(
@@ -361,8 +361,8 @@ def test_legacy_32_substep_reach_checkpoint_requires_explicit_override(tmp_path:
             expected_task="reach",
             expected_robot_key="xarm6_1305",
             expected_env=default_env,
-            env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
-            task_validator=validate_reach_checkpoint_contract,
+            env_keys=REACH_ENV_CHECK_KEYS,
+            task_validator=validate_reach_checkpoint,
         )
 
     legacy_env = dict(default_env, substeps=32, constraint_time_constant_s=0.00125)
@@ -381,7 +381,7 @@ def test_legacy_32_substep_reach_checkpoint_requires_explicit_override(tmp_path:
     write_checkpoint_meta(
         checkpoint,
         training_config=load_training_config(config),
-        executor_action_contract="normalized_joint_position_delta",
+        action_mode="normalized_joint_position_delta",
     )
 
     with pytest.raises(ArtifactError, match=r"substeps.*constraint_time_constant_s"):
@@ -391,8 +391,8 @@ def test_legacy_32_substep_reach_checkpoint_requires_explicit_override(tmp_path:
             expected_task="reach",
             expected_robot_key="xarm6_1305",
             expected_env=default_env,
-            env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
-            task_validator=validate_reach_checkpoint_contract,
+            env_keys=REACH_ENV_CHECK_KEYS,
+            task_validator=validate_reach_checkpoint,
         )
 
     override_yaml = tmp_path / "legacy_32.yaml"
@@ -411,19 +411,19 @@ def test_legacy_32_substep_reach_checkpoint_requires_explicit_override(tmp_path:
         expected_task="reach",
         expected_robot_key="xarm6_1305",
         expected_env=legacy_expected_env,
-        env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
-        task_validator=validate_reach_checkpoint_contract,
+        env_keys=REACH_ENV_CHECK_KEYS,
+        task_validator=validate_reach_checkpoint,
     )
     assert validated_cfg["env"]["substeps"] == 32
 
 
-def test_reach_rejects_mismatched_action_contract_and_writes_run_metadata(tmp_path: Path) -> None:
+def test_reach_rejects_mismatched_action_mode_and_writes_run_metadata(tmp_path: Path) -> None:
     import json
 
     from ufactory.config import resolve_robot_config_sources
     from ufactory.training import write_run_metadata
 
-    from examples.rl.reach.config import REACH_ACTION_CONTRACT
+    from examples.rl.reach.config import REACH_ACTION_MODE
 
     override_yaml = tmp_path / "custom_runtime.yaml"
     override_yaml.write_text("format_version: 1\ntask:\n  parameters:\n    episode_length_s: 0.16\n", encoding="utf-8")
@@ -450,24 +450,24 @@ def test_reach_rejects_mismatched_action_contract_and_writes_run_metadata(tmp_pa
     write_checkpoint_meta(
         ckpt_path,
         training_config=artifact,
-        executor_action_contract="unrelated_joint_velocity",
+        action_mode="unrelated_joint_velocity",
     )
 
-    with pytest.raises(ArtifactError, match="action contract"):
+    with pytest.raises(ArtifactError, match="action mode"):
         validate_checkpoint_artifacts(
             ckpt_path,
             cfg_path,
             expected_task="reach",
             expected_robot_key="xarm6_1305",
             expected_env=env_cfg,
-            env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
-            task_validator=validate_reach_checkpoint_contract,
+            env_keys=REACH_ENV_CHECK_KEYS,
+            task_validator=validate_reach_checkpoint,
         )
 
     write_checkpoint_meta(
         ckpt_path,
         training_config=artifact,
-        executor_action_contract=REACH_ACTION_CONTRACT,
+        action_mode=REACH_ACTION_MODE,
     )
     _, meta = validate_checkpoint_artifacts(
         ckpt_path,
@@ -475,11 +475,11 @@ def test_reach_rejects_mismatched_action_contract_and_writes_run_metadata(tmp_pa
         expected_task="reach",
         expected_robot_key="xarm6_1305",
         expected_env=env_cfg,
-        expected_action_contract=REACH_ACTION_CONTRACT,
-        env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
-        task_validator=validate_reach_checkpoint_contract,
+        expected_action_mode=REACH_ACTION_MODE,
+        env_keys=REACH_ENV_CHECK_KEYS,
+        task_validator=validate_reach_checkpoint,
     )
-    assert meta.executor_action_contract == REACH_ACTION_CONTRACT
+    assert meta.action_mode == REACH_ACTION_MODE
 
     meta_path = tmp_path / "run_metadata.json"
     write_run_metadata(

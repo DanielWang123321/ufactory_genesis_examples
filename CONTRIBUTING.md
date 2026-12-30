@@ -19,7 +19,7 @@ pip install -e ".[rl,dev]"
 | `examples/rl/pick_place/` | xArm6 + Gripper G2 tabletop Pick & Place RL (RSL-RL PPO & SB3 PPO/SAC) |
 | `examples/rl/sim2real_pick_place/` | xArm6 + G2 + D435 force-free Asymmetric PPO Sim2Real box packing |
 | `docs/` | Deployment safety guide and sanitized benchmark summaries |
-| `tests/` | Contract, recipe, docs/privacy, CPU smoke, and GPU tests |
+| `tests/` | Unit, recipe, docs/privacy, CPU smoke, and GPU tests |
 
 ## Checks Before Submitting a PR
 
