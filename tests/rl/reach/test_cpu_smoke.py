@@ -86,7 +86,7 @@ def test_reach_cpu_train_resume_evaluate_and_gpu_fallback_rejection(tmp_path: Pa
     assert status["device"] == "cpu"
     assert status["stop_reason"] == "completed_iterations"
     assert (train_dir / "model_1.pt").is_file()
-    assert (train_dir / "model_1.checkpoint_manifest.json").is_file()
+    assert (train_dir / "model_1.checkpoint_meta.json").is_file()
     assert (train_dir / "artifacts.yaml").is_file()
     saved_config = yaml.safe_load((train_dir / "config.yaml").read_text(encoding="utf-8"))
     assert "backend" not in saved_config["env"]
@@ -191,7 +191,7 @@ def test_reach_sb3_cpu_train_resume_evaluate(tmp_path: Path) -> None:
     assert status["stop_reason"] == "completed_iterations"
     assert (train_dir / "model_1.zip").is_file()
     assert (train_dir / "model_1.vec_normalize.json").is_file()
-    assert (train_dir / "model_1.checkpoint_manifest.json").is_file()
+    assert (train_dir / "model_1.checkpoint_meta.json").is_file()
     assert (train_dir / "training_metrics.jsonl").is_file()
     assert (train_dir / "artifacts.yaml").is_file()
 
@@ -320,8 +320,8 @@ def test_reach_sb3_sac_cpu_train_resume_evaluate(tmp_path: Path) -> None:
     assert saved_cfg["train"]["algorithm"] == "SAC"
     assert "sac" in saved_cfg["train"] and "ppo" not in saved_cfg["train"]
 
-    manifest_1 = json.loads((train_dir / "model_1.checkpoint_manifest.json").read_text(encoding="utf-8"))
-    assert manifest_1["algorithm"] == "SAC"
+    meta_1 = json.loads((train_dir / "model_1.checkpoint_meta.json").read_text(encoding="utf-8"))
+    assert meta_1["algorithm"] == "SAC"
     assert (train_dir / "model_1.vec_normalize.json").is_file()
     assert (train_dir / "SAC_1").is_dir()
     assert not (train_dir / "PPO_1").exists()
@@ -386,8 +386,8 @@ def test_reach_sb3_sac_cpu_train_resume_evaluate(tmp_path: Path) -> None:
     assert resume_res.returncode == 0, resume_res.stdout[-3000:] + resume_res.stderr[-3000:]
     assert (resume_dir / "model_2.zip").is_file()
     assert (resume_dir / "model_2.vec_normalize.json").is_file()
-    manifest_2 = json.loads((resume_dir / "model_2.checkpoint_manifest.json").read_text(encoding="utf-8"))
-    assert manifest_2["algorithm"] == "SAC"
+    meta_2 = json.loads((resume_dir / "model_2.checkpoint_meta.json").read_text(encoding="utf-8"))
+    assert meta_2["algorithm"] == "SAC"
 
     eval_json = tmp_path / "sb3_sac_eval.json"
     eval_res = _run_cpu(

@@ -130,7 +130,7 @@ def main() -> None:
             parser.error(f"--framework {args.framework} does not match checkpoint framework {framework}")
         if framework == "rsl_rl":
             require_rsl_runtime()
-            loaded_state, artifact, _manifest = validate_and_load_rsl_checkpoint(
+            loaded_state, artifact, _meta = validate_and_load_rsl_checkpoint(
                 ckpt,
                 config_path,
                 map_location="cpu",
@@ -143,7 +143,7 @@ def main() -> None:
             )
         else:
             require_sb3_runtime()
-            artifact, _manifest = validate_checkpoint_artifacts(
+            artifact, _meta = validate_checkpoint_artifacts(
                 ckpt,
                 config_path,
                 expected_task="pick_place",
@@ -201,7 +201,7 @@ def main() -> None:
         from ufactory.training.sb3 import sb3_inference_policy, validate_and_load_sb3_checkpoint
 
         assert ckpt is not None
-        model, vec_stats, _cfg, _manifest = validate_and_load_sb3_checkpoint(
+        model, vec_stats, _cfg, _meta = validate_and_load_sb3_checkpoint(
             ckpt,
             ckpt.parent / "config.yaml",
             env=None,

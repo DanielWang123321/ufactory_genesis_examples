@@ -12,7 +12,7 @@ from ufactory.training import (
     ArtifactError,
     load_training_config,
     validate_checkpoint_artifacts,
-    write_checkpoint_manifest,
+    write_checkpoint_meta,
     write_training_config,
 )
 
@@ -347,9 +347,7 @@ def artifact(tmp_path: Path, env: dict, contract: str):
     write_training_config(config, task="pick_place", robot_key="xarm6_1305", env=env, reward={}, robot={}, train={})
     checkpoint = tmp_path / "model_0.pt"
     torch.save({"actor_state_dict": {}, "critic_state_dict": {}}, checkpoint)
-    write_checkpoint_manifest(
-        checkpoint, training_config=load_training_config(config), executor_action_contract=contract
-    )
+    write_checkpoint_meta(checkpoint, training_config=load_training_config(config), executor_action_contract=contract)
     return checkpoint, config
 
 
@@ -406,7 +404,7 @@ def test_v3_control_contract_is_validated(tmp_path, field, value):
         )
 
 
-def test_v3_manifest_rejects_wrong_executor(tmp_path):
+def test_v3_checkpoint_meta_rejects_wrong_executor(tmp_path):
     env = {
         "task_name": "pick_place",
         "env_version": 5,
@@ -436,7 +434,7 @@ def test_v3_checkpoint_loads_when_contract_matches(tmp_path):
     assert expected["g2_physics"]["rate_hz"] == 250.0
     assert expected["constraint_time_constant_s"] == pytest.approx(0.005)
     checkpoint, config = artifact(tmp_path, expected, PICK_PLACE_ACTION_CONTRACT)
-    state, saved, manifest = validate_and_load_rsl_checkpoint(
+    state, saved, meta = validate_and_load_rsl_checkpoint(
         checkpoint,
         config,
         expected_task="pick_place",
@@ -447,7 +445,7 @@ def test_v3_checkpoint_loads_when_contract_matches(tmp_path):
     )
     assert state == {"actor_state_dict": {}, "critic_state_dict": {}}
     assert saved["env"] == expected
-    assert manifest.executor_action_contract == PICK_PLACE_ACTION_CONTRACT
+    assert meta.executor_action_contract == PICK_PLACE_ACTION_CONTRACT
     with checkpoint.open("ab") as stream:
         stream.write(b"tampered")
     with pytest.raises(ArtifactError, match="checkpoint hash"):
@@ -1323,7 +1321,7 @@ def test_pick_place_sb3_config_checkpoint_and_inference(tmp_path: Path, monkeypa
         algorithm="PPO",
     )
     assert detect_checkpoint_framework(ckpt, config_path) == "sb3"
-    restored_model, vec_stats, _cfg, manifest = validate_and_load_sb3_checkpoint(
+    restored_model, vec_stats, _cfg, meta = validate_and_load_sb3_checkpoint(
         ckpt,
         config_path,
         expected_task="pick_place",
@@ -1333,7 +1331,7 @@ def test_pick_place_sb3_config_checkpoint_and_inference(tmp_path: Path, monkeypa
         runtime_env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
         task_validator=validate_pick_place_checkpoint_contract,
     )
-    assert manifest.framework == "sb3"
+    assert meta.framework == "sb3"
     policy = sb3_inference_policy(restored_model, device="cpu", vec_normalize=vec_stats, deterministic=True)
     act = policy(torch.zeros(2, 70))
     assert act.shape == (2, 4)

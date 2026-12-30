@@ -18,7 +18,7 @@ from ufactory.cameras import (
     load_camera_calibration,
     resolve_stream_extrinsic,
 )
-from ufactory.config import discover_asset_store
+from ufactory.config import discover_asset_locator
 from ufactory.grippers.g2 import (
     G2_LINKAGE_GEOMETRY,
 )
@@ -57,12 +57,12 @@ from examples.rl.sim2real_pick_place.gripper_profile import (
 
 FloatArray = NDArray[np.float64]
 
-_ASSET_STORE = discover_asset_store()
+_ASSET_LOCATOR = discover_asset_locator()
 DEFAULT_IP: str | None = None
 DEFAULT_EXPECTED_SN: str | None = None
 DEFAULT_CAMERA_SN: str | None = None
 DEFAULT_KINEMATICS_YAML: Path | None = None
-DEFAULT_PACKAGING_YAML = _ASSET_STORE.require("assets/configs/runtime/tasks/packaging_showcase.yaml")
+DEFAULT_PACKAGING_YAML = _ASSET_LOCATOR.require("assets/configs/runtime/tasks/packaging_showcase.yaml")
 
 JOINT_NAMES_6: tuple[str, ...] = ("joint1", "joint2", "joint3", "joint4", "joint5", "joint6")
 

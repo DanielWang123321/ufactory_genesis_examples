@@ -596,17 +596,17 @@ def replay_directory(
     *,
     calib_yaml: Path | None = None,
 ) -> dict[str, Any]:
-    manifest = json.loads((replay_dir / "manifest.json").read_text(encoding="utf-8"))
-    urdf_path = Path(manifest.get("urdf_path", ""))
+    capture_meta = json.loads((replay_dir / "capture_meta.json").read_text(encoding="utf-8"))
+    urdf_path = Path(capture_meta.get("urdf_path", ""))
     if not urdf_path.is_file():
-        urdf_path = compose_calibrated_urdf(manifest.get("sn") or DEFAULT_EXPECTED_SN)
+        urdf_path = compose_calibrated_urdf(capture_meta.get("sn") or DEFAULT_EXPECTED_SN)
     t_link6_cam, _ = resolve_d435_color_extrinsic(urdf_path, calib_yaml)
 
     from examples.rl.sim2real_pick_place.box_geometry import build_collision_backend, flange_pose_matrix
 
     backend = build_collision_backend(urdf_path, include_box=False)
     perceptor = TabletopCubePerceptor(CubePerceptionConfig())
-    captures = manifest["captures"]
+    captures = capture_meta["captures"]
     records: list[dict[str, Any]] = []
     tiles: list[NDArray[np.uint8]] = []
 

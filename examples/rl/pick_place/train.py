@@ -26,7 +26,7 @@ configure_runtime()
 import genesis as gs
 import torch
 import ufactory
-from ufactory.config import discover_asset_store, resolve_runtime_config_sources
+from ufactory.config import discover_asset_locator, resolve_runtime_config_sources
 from ufactory.robots.paths import robot_urdf
 from ufactory.simulation.compat import require_genesis_runtime
 from ufactory.training import (
@@ -149,7 +149,7 @@ def _provenance_sources(
         ufactory_pkg_root / "training/train_config.py",
         Path(robot_urdf(PICK_PLACE_ROBOT, PICK_PLACE_URDF)),
     ]
-    sources.extend(resolve_runtime_config_sources(runtime_config, discover_asset_store()))
+    sources.extend(resolve_runtime_config_sources(runtime_config, discover_asset_locator()))
     return list(dict.fromkeys(p.resolve() for p in sources))
 
 
@@ -262,7 +262,7 @@ def main() -> None:
     if resume_path is not None:
         args.resume = resume_path
         if framework == "rsl_rl":
-            resume_state, resume_config, _resume_manifest = validate_and_load_rsl_checkpoint(
+            resume_state, resume_config, _resume_meta = validate_and_load_rsl_checkpoint(
                 args.resume,
                 args.resume.parent / "config.yaml",
                 map_location="cpu",
@@ -274,7 +274,7 @@ def main() -> None:
                 task_validator=validate_pick_place_checkpoint_contract,
             )
         else:
-            resume_config, resume_manifest = validate_checkpoint_artifacts(
+            resume_config, resume_meta = validate_checkpoint_artifacts(
                 args.resume,
                 args.resume.parent / "config.yaml",
                 expected_task="pick_place",
@@ -285,17 +285,13 @@ def main() -> None:
                 runtime_env_keys=PICK_PLACE_RUNTIME_ENV_CONTRACT_KEYS,
                 task_validator=validate_pick_place_checkpoint_contract,
             )
-            resume_algo = (
-                (resume_manifest.algorithm or str(resume_config["train"].get("algorithm", "PPO"))).strip().upper()
-            )
+            resume_algo = (resume_meta.algorithm or str(resume_config["train"].get("algorithm", "PPO"))).strip().upper()
             if resume_algo != str(train_cfg["algorithm"]).strip().upper():
                 parser.error(
                     f"--resume checkpoint algorithm {resume_algo!r} does not match configured SB3 algorithm "
                     f"{train_cfg['algorithm']!r}; pass the matching --recipe"
                 )
-            if (resume_manifest.vec_normalize_file is not None) != bool(
-                train_cfg["vec_normalize"].get("norm_obs", False)
-            ):
+            if (resume_meta.vec_normalize_file is not None) != bool(train_cfg["vec_normalize"].get("norm_obs", False)):
                 parser.error(
                     "--resume checkpoint VecNormalize setting does not match configured train.sb3.vec_normalize.norm_obs"
                 )
@@ -413,7 +409,7 @@ def main() -> None:
                 vec_env = sb3_env
 
             if resume_path is not None:
-                model, vec_stats, _resume_cfg, _manifest = validate_and_load_sb3_checkpoint(
+                model, vec_stats, _resume_cfg, _meta = validate_and_load_sb3_checkpoint(
                     resume_path,
                     resume_path.parent / "config.yaml",
                     env=vec_env,

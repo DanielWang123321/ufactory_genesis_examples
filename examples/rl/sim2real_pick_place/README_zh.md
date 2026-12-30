@@ -7,7 +7,7 @@
 ## 准备与安全说明
 
 - RL 训练、RealSense D435 采集与 xArm SDK 控制需安装 `pip install -e ".[rl,real]"`（见[示例总览](../../README_zh.md)）。
-- 真机运行前请先阅读 [Sim2Real 真机部署与轨迹碰撞检查手册](../../../docs/sim2real_guide.md)（含权重清单/配置、标定绑定、Robotiq 2F-85 激活与负载约束、护栏拒绝停机策略及箱内代理指标边界）。
+- 真机运行前请先阅读 [Sim2Real 真机部署与轨迹碰撞检查手册](../../../docs/sim2real_guide.md)（含权重元数据/配置、标定绑定、Robotiq 2F-85 激活与负载约束、护栏拒绝停机策略及箱内代理指标边界）。
 - 最新实测数据见[基准汇总](../../../docs/benchmarks/sim2real_pick_place.md)。
 
 ## 常用命令

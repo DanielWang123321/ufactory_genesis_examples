@@ -100,7 +100,7 @@ def main() -> None:
         robot, recipe_path=args.recipe, runtime_config_path=args.runtime_config
     )
     if framework == "rsl_rl":
-        _loaded, artifact, _manifest = validate_and_load_rsl_checkpoint(
+        _loaded, artifact, _meta = validate_and_load_rsl_checkpoint(
             checkpoint,
             config_path,
             map_location="cpu",
@@ -113,7 +113,7 @@ def main() -> None:
         )
     else:
         _loaded = None
-        artifact, _manifest = validate_checkpoint_artifacts(
+        artifact, _meta = validate_checkpoint_artifacts(
             checkpoint,
             config_path,
             expected_task="reach",
@@ -167,7 +167,7 @@ def main() -> None:
             else:
                 from ufactory.training.sb3 import sb3_inference_policy, validate_and_load_sb3_checkpoint
 
-                model, vec_stats, _cfg, _manifest = validate_and_load_sb3_checkpoint(
+                model, vec_stats, _cfg, _meta = validate_and_load_sb3_checkpoint(
                     checkpoint,
                     config_path,
                     env=None,

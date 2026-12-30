@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import ufactory
-from ufactory.config import discover_asset_store, load_runtime_config, resolve_runtime_config_sources
+from ufactory.config import discover_asset_locator, load_runtime_config, resolve_runtime_config_sources
 from ufactory.training import build_sb3_train_config, load_training_recipe
 
 from .config import REACH_RL_ROBOTS, build_reach_task_configs
@@ -158,14 +158,14 @@ def record_source_hashes(output: Path, args: argparse.Namespace) -> None:
     runtime = load_runtime_config(args.robot, task="reach", config_path=args.runtime_config)
     _, _, robot = build_reach_task_configs(args.robot, recipe_path=args.recipe, runtime_config_path=args.runtime_config)
     ufactory_pkg_root = Path(ufactory.__file__).resolve().parent
-    asset_store = discover_asset_store()
-    asset_root = asset_store.root.resolve()
+    asset_locator = discover_asset_locator()
+    asset_root = asset_locator.root.resolve()
     sources = list(Path(__file__).parent.glob("*.py")) + [args.recipe, Path(robot["urdf_path"])]
     for optional in (ROOT / "pyproject.toml", ROOT / "uv.lock"):
         if optional.is_file():
             sources.append(optional)
     sources += list((ufactory_pkg_root / "training").glob("*.py"))
-    sources += list(resolve_runtime_config_sources(runtime, asset_store))
+    sources += list(resolve_runtime_config_sources(runtime, asset_locator))
 
     def _key(path: Path) -> str:
         resolved = path.resolve()

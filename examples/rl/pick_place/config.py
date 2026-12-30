@@ -10,7 +10,7 @@ from typing import Any
 
 from ufactory.config import ConfigError, load_runtime_config
 from ufactory.config.models import G2_PHYSICS_PROFILE
-from ufactory.training import ArtifactError, CheckpointManifest, load_training_recipe
+from ufactory.training import ArtifactError, CheckpointMeta, load_training_recipe
 
 PICK_PLACE_ENV_VERSION = 5
 PICK_PLACE_NUM_OBS = 70
@@ -341,7 +341,7 @@ def build_pick_place_task_configs(
 
 def validate_pick_place_checkpoint_contract(
     config: Mapping[str, Any],
-    manifest: CheckpointManifest,
+    meta: CheckpointMeta,
 ) -> None:
     """Enforce pick-place v5 action contract and G2 physics profile on checkpoints."""
 
@@ -351,7 +351,7 @@ def validate_pick_place_checkpoint_contract(
             raise ArtifactError(
                 "pick-place environment v5 switched contact reads to native ContactForce sensors; retrain the policy"
             )
-        if manifest.executor_action_contract != PICK_PLACE_ACTION_CONTRACT:
+        if meta.executor_action_contract != PICK_PLACE_ACTION_CONTRACT:
             raise ArtifactError("checkpoint artifact mismatch: pick-place v5 action contract (retrain the policy)")
         if env.get("physics_profile") != G2_PHYSICS_PROFILE:
             raise ArtifactError("checkpoint artifact mismatch: G2 physics version (retrain the policy)")

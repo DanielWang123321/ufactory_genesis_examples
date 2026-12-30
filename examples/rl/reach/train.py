@@ -28,7 +28,7 @@ configure_runtime()
 
 import genesis as gs
 import ufactory
-from ufactory.config import discover_asset_store, load_runtime_config, resolve_runtime_config_sources
+from ufactory.config import discover_asset_locator, load_runtime_config, resolve_runtime_config_sources
 from ufactory.simulation.compat import require_genesis_runtime
 from ufactory.training import (
     build_sb3_train_config,
@@ -159,7 +159,7 @@ def main() -> None:
     if resume_path is not None:
         args.resume = resume_path
         if framework == "rsl_rl":
-            resume_state, resume_config, _resume_manifest = validate_and_load_rsl_checkpoint(
+            resume_state, resume_config, _resume_meta = validate_and_load_rsl_checkpoint(
                 args.resume,
                 args.resume.parent / "config.yaml",
                 map_location="cpu",
@@ -171,7 +171,7 @@ def main() -> None:
                 task_validator=validate_reach_checkpoint_contract,
             )
         else:
-            resume_config, resume_manifest = validate_checkpoint_artifacts(
+            resume_config, resume_meta = validate_checkpoint_artifacts(
                 args.resume,
                 args.resume.parent / "config.yaml",
                 expected_task="reach",
@@ -182,17 +182,13 @@ def main() -> None:
                 runtime_env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
                 task_validator=validate_reach_checkpoint_contract,
             )
-            resume_algo = (
-                (resume_manifest.algorithm or str(resume_config["train"].get("algorithm", "PPO"))).strip().upper()
-            )
+            resume_algo = (resume_meta.algorithm or str(resume_config["train"].get("algorithm", "PPO"))).strip().upper()
             if resume_algo != str(train_cfg["algorithm"]).strip().upper():
                 parser.error(
                     f"--resume checkpoint algorithm {resume_algo!r} does not match configured SB3 algorithm "
                     f"{train_cfg['algorithm']!r}; pass the matching --recipe"
                 )
-            if (resume_manifest.vec_normalize_file is not None) != bool(
-                train_cfg["vec_normalize"].get("norm_obs", False)
-            ):
+            if (resume_meta.vec_normalize_file is not None) != bool(train_cfg["vec_normalize"].get("norm_obs", False)):
                 parser.error(
                     "--resume checkpoint VecNormalize setting does not match configured train.sb3.vec_normalize.norm_obs"
                 )
@@ -214,7 +210,7 @@ def main() -> None:
     artifact = load_training_config(log_dir / "config.yaml")
     repo_root = Path(__file__).resolve().parents[3]
     ufactory_pkg_root = Path(ufactory.__file__).resolve().parent
-    asset_store = discover_asset_store()
+    asset_locator = discover_asset_locator()
     provenance_sources = [
         Path(__file__),
         Path(__file__).with_name("env.py"),
@@ -243,8 +239,8 @@ def main() -> None:
     for optional in (repo_root / "pyproject.toml", repo_root / "uv.lock"):
         if optional.is_file():
             provenance_sources.append(optional)
-    provenance_sources.extend(resolve_runtime_config_sources(runtime_config, asset_store))
-    asset_root = asset_store.root.resolve()
+    provenance_sources.extend(resolve_runtime_config_sources(runtime_config, asset_locator))
+    asset_root = asset_locator.root.resolve()
     for source in {path.resolve() for path in provenance_sources}:
         if source.is_relative_to(repo_root):
             relative = source.relative_to(repo_root)
@@ -345,7 +341,7 @@ def main() -> None:
 
                 if resume_path is not None:
                     print(f"Resuming SB3 training state from {resume_path}")
-                    model, vec_stats, _resume_cfg, _manifest = validate_and_load_sb3_checkpoint(
+                    model, vec_stats, _resume_cfg, _meta = validate_and_load_sb3_checkpoint(
                         resume_path,
                         resume_path.parent / "config.yaml",
                         env=vec_env,

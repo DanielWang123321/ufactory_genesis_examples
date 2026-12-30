@@ -102,8 +102,8 @@ def test_runner_and_audit_no_examples_or_fault_clear_calls() -> None:
 
 
 def test_load_actor_only_matches_rsl_rl_runner() -> None:
-    if not CKPT_1200.is_file() or not CKPT_1200.with_suffix(".checkpoint_manifest.json").is_file():
-        pytest.skip("verified model_1200.pt with manifest not present")
+    if not CKPT_1200.is_file() or not CKPT_1200.with_suffix(".checkpoint_meta.json").is_file():
+        pytest.skip("verified model_1200.pt with checkpoint metadata not present")
     from rsl_rl.models import MLPModel
 
     actor, cfg = load_actor_only(CKPT_1200, device="cpu")
@@ -466,7 +466,7 @@ def test_four_post_hardware_runner_fixes() -> None:
 def _make_verified_dummy_checkpoint(tmp_path: Path) -> Path:
     from rsl_rl.models import MLPModel
 
-    from examples.rl.sim2real_pick_place.rl.checkpoint import write_sim2real_checkpoint_manifest
+    from examples.rl.sim2real_pick_place.rl.checkpoint import write_sim2real_checkpoint_meta
 
     tmp_path.mkdir(parents=True, exist_ok=True)
     cfg = {
@@ -503,13 +503,13 @@ def _make_verified_dummy_checkpoint(tmp_path: Path) -> Path:
     )
     ckpt_path = tmp_path / "model_test.pt"
     torch.save({"actor_state_dict": actor.state_dict(), "iter": 1}, ckpt_path)
-    write_sim2real_checkpoint_manifest(ckpt_path, resolved_config_path=cfg_path)
+    write_sim2real_checkpoint_meta(ckpt_path, resolved_config_path=cfg_path)
     return ckpt_path
 
 
-def test_load_actor_only_requires_manifest_and_weights_only(tmp_path: Path, monkeypatch) -> None:
+def test_load_actor_only_requires_meta_and_weights_only(tmp_path: Path, monkeypatch) -> None:
     ckpt_path = _make_verified_dummy_checkpoint(tmp_path)
-    manifest_path = ckpt_path.with_suffix(".checkpoint_manifest.json")
+    meta_path = ckpt_path.with_suffix(".checkpoint_meta.json")
 
     real_load = torch.load
     seen_kwargs: list[dict] = []
@@ -533,9 +533,9 @@ def test_load_actor_only_requires_manifest_and_weights_only(tmp_path: Path, monk
         load_actor_only(ckpt_path, device="cpu")
     assert seen_kwargs == []
 
-    # Missing manifest must be rejected by real-robot loader.
-    manifest_path.unlink()
-    with pytest.raises(FileNotFoundError, match="missing checkpoint manifest"):
+    # Missing checkpoint metadata must be rejected by real-robot loader.
+    meta_path.unlink()
+    with pytest.raises(FileNotFoundError, match="missing checkpoint metadata"):
         load_actor_only(ckpt_path, device="cpu")
     assert seen_kwargs == []
 
@@ -1223,7 +1223,7 @@ def test_fixed_quota_collection_and_aligned_audit_snapshot() -> None:
         assert np.allclose(tr["g2_cmd_m"], 0.028)
 
 
-def test_sim2real_checkpoint_recipe_override_binds_manifest_sha256(tmp_path: Path) -> None:
+def test_sim2real_checkpoint_recipe_override_binds_meta_sha256(tmp_path: Path) -> None:
     from examples.rl.sim2real_pick_place.rl.checkpoint import validate_and_load_sim2real_checkpoint
 
     ckpt_path = _make_verified_dummy_checkpoint(tmp_path)
@@ -1232,7 +1232,7 @@ def test_sim2real_checkpoint_recipe_override_binds_manifest_sha256(tmp_path: Pat
         (tmp_path / "resolved_config.yaml").read_text(encoding="utf-8") + "\n# modified\n", encoding="utf-8"
     )
     with pytest.raises(ValueError, match="config_file|config_sha256"):
-        validate_and_load_sim2real_checkpoint(ckpt_path, recipe_override=alt_cfg, require_manifest=True)
+        validate_and_load_sim2real_checkpoint(ckpt_path, recipe_override=alt_cfg, require_meta=True)
 
 
 def test_rl_runner_grasp_and_release_evidence_reject_stall_and_outside_open(tmp_path: Path, monkeypatch) -> None:

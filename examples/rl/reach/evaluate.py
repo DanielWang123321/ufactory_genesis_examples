@@ -61,7 +61,7 @@ def _build_rsl_policy(env: Any, train_cfg: dict[str, Any], loaded_state: dict[st
 def _build_sb3_policy(bundle: dict[str, Any], *, device: Any) -> Any:
     from ufactory.training.sb3 import sb3_inference_policy, validate_and_load_sb3_checkpoint
 
-    model, vec_stats, _cfg, _manifest = validate_and_load_sb3_checkpoint(
+    model, vec_stats, _cfg, _meta = validate_and_load_sb3_checkpoint(
         bundle["checkpoint"],
         bundle["checkpoint"].parent / "config.yaml",
         env=None,
@@ -90,7 +90,7 @@ def _parse_args(argv: list[str] | None = None) -> tuple[argparse.ArgumentParser,
         "--framework",
         choices=REACH_FRAMEWORKS,
         default=None,
-        help="RL framework: rsl_rl or sb3 (default: auto-detect from checkpoint manifest or extension)",
+        help="RL framework: rsl_rl or sb3 (default: auto-detect from checkpoint metadata or extension)",
     )
     parser.add_argument(
         "--backend",
@@ -173,7 +173,7 @@ def _load_checkpoint_bundles(args: argparse.Namespace, seeds: list[int]) -> tupl
             raise ValueError(f"--framework {args.framework} does not match checkpoint {checkpoint.name} ({framework})")
         if framework == "rsl_rl":
             require_rsl_runtime()
-            loaded, artifact, manifest = validate_and_load_rsl_checkpoint(
+            loaded, artifact, meta = validate_and_load_rsl_checkpoint(
                 checkpoint,
                 config_path,
                 map_location="cpu",
@@ -187,7 +187,7 @@ def _load_checkpoint_bundles(args: argparse.Namespace, seeds: list[int]) -> tupl
         else:
             require_sb3_runtime()
             loaded = None
-            artifact, manifest = validate_checkpoint_artifacts(
+            artifact, meta = validate_checkpoint_artifacts(
                 checkpoint,
                 config_path,
                 expected_task="reach",
@@ -217,7 +217,7 @@ def _load_checkpoint_bundles(args: argparse.Namespace, seeds: list[int]) -> tupl
             "framework": framework,
             "loaded": loaded,
             "artifact": artifact,
-            "manifest": manifest,
+            "meta": meta,
             "expected_env": expected_env,
             "env_cfg": env_cfg,
             "reward_cfg": reward_cfg,
@@ -263,7 +263,7 @@ def _write_summary_json(
                     "format_version": 1,
                     "framework": bundle["framework"],
                     "checkpoint": str(bundle["checkpoint"]),
-                    "checkpoint_sha256": bundle["manifest"].checkpoint_sha256,
+                    "checkpoint_sha256": bundle["meta"].checkpoint_sha256,
                     "config_sha256": bundle["artifact"]["config_sha256"],
                     "urdf_sha256": bundle["urdf_sha256"],
                     "target_sha256": hashlib.sha256(targets.numpy().tobytes()).hexdigest(),

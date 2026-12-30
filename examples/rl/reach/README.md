@@ -121,14 +121,14 @@ python -m examples.rl.reach.train \
   --log-dir outputs/rl/reach/xarm6-reach-sb3/seed-7 \
   --seed 7 -B 4096 --max-iterations 300
 
-# Evaluate an SB3 checkpoint (framework auto-detected via manifest -> config.yaml -> extension)
+# Evaluate an SB3 checkpoint (framework auto-detected via checkpoint metadata -> config.yaml -> extension)
 python -m examples.rl.reach.evaluate \
   --checkpoint outputs/rl/reach/xarm6-reach-sb3/seed-7/model_299.zip \
   -B 128 --episodes 512 --seed 17000 \
   --min-success-rate 0.95 --max-mean-distance-m 0.010 --quiet-episodes
 ```
 
-`run_experiments.py` also supports `--framework {rsl_rl,sb3}`. `--framework sb3` defaults to Stable-Baselines3 PPO and also supports SAC via `train.sb3.algorithm: SAC` (with optional `train.sb3.sac` hyperparameters) in a custom `--recipe`; other SB3 algorithms (`TD3`/`A2C`/`DDPG`) are rejected by built-in training entry points and can be driven directly via `Sb3VecEnvWrapper`. `evaluate.py`, `visualize.py`, and `train.py --resume` auto-detect the framework in order: **checkpoint manifest (`*.checkpoint_manifest.json`) → `config.yaml` → file extension (`.pt` / `.zip`)**; formal checkpoint loading still requires manifest verification, and explicit `--framework` checks consistency (resuming also requires a matching `--recipe` algorithm).
+`run_experiments.py` also supports `--framework {rsl_rl,sb3}`. `--framework sb3` defaults to Stable-Baselines3 PPO and also supports SAC via `train.sb3.algorithm: SAC` (with optional `train.sb3.sac` hyperparameters) in a custom `--recipe`; other SB3 algorithms (`TD3`/`A2C`/`DDPG`) are rejected by built-in training entry points and can be driven directly via `Sb3VecEnvWrapper`. `evaluate.py`, `visualize.py`, and `train.py --resume` auto-detect the framework in order: **checkpoint metadata (`*.checkpoint_meta.json`) → `config.yaml` → file extension (`.pt` / `.zip`)**; formal checkpoint loading still requires metadata verification, and explicit `--framework` checks consistency (resuming also requires a matching `--recipe` algorithm).
 
 ### Resume training (optional)
 
@@ -190,14 +190,14 @@ python -m examples.rl.reach.visualize \
 ```
 
 - Robots are rendered with GLB visual models. Each arm holds for 1 s after success before starting its next episode. Close the window or press Ctrl+C to exit.
-- Keep the checkpoint, `config.yaml` and its `*.checkpoint_manifest.json` in the same directory (the training output directory already satisfies this); when the manifest declares normalization stats (default for Reach SB3 runs), the matching `*.vec_normalize.json` must also be kept in that directory and pass SHA-256 verification.
+- Keep the checkpoint, `config.yaml` and its `*.checkpoint_meta.json` in the same directory (the training output directory already satisfies this); when the metadata declares normalization stats (default for Reach SB3 runs), the matching `*.vec_normalize.json` must also be kept in that directory and pass SHA-256 verification.
 
 ## Configuration and files
 
 | File | Description |
 |---|---|
 | `recipe.yaml` | Number of parallel environments, reward weights, PPO hyperparameters |
-| `assets/configs/runtime/tasks/reach.yaml` | Shared task parameters resolved from the installed `ufactory-genesis` asset store (not local to this repo): control period, episode length, success distance, action scaling, default target workspace (with `250 Hz` / `substeps = 2` firmware servo stepping) |
+| `assets/configs/runtime/tasks/reach.yaml` | Shared task parameters resolved from the installed `ufactory-genesis` package assets (not local to this repo): control period, episode length, success distance, action scaling, default target workspace (with `250 Hz` / `substeps = 2` firmware servo stepping) |
 | `assets/configs/runtime/tasks/robots/*_reach.yaml` | Per-robot bare-arm URDF and initial joint pose resolved from `ufactory-genesis`; `lite6` also sets a smaller target workspace |
 | `config.py`, `evaluation.py`, `logic.py`, `runtime.py` | Local task configuration, evaluation/selection helpers, reward/termination logic, and cache/backend runtime setup |
 | `env.py` | Training and evaluation environment: state initialization, action execution, rewards and episode metrics |
@@ -206,4 +206,4 @@ python -m examples.rl.reach.visualize \
 
 - Use `--recipe` and `--runtime-config` to specify custom files.
 - Checkpoint loading verifies the task configuration and action contract; retrain after changing the task configuration.
-- Training logs, checkpoint manifests and cache setup share the `ufactory.training` framework layer from `ufactory-genesis` with Pick & Place.
+- Training logs, checkpoint metadata and cache setup share the `ufactory.training` framework layer from `ufactory-genesis` with Pick & Place.

@@ -57,7 +57,7 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--allow-unverified-checkpoint",
         action="store_true",
-        help="Offline-only: allow legacy checkpoint without .checkpoint_manifest.json (still weights_only=True)",
+        help="Offline-only: allow legacy checkpoint without .checkpoint_meta.json (still weights_only=True)",
     )
     return parser.parse_args()
 
@@ -305,13 +305,13 @@ def main() -> None:
     if int(args.mujoco_episodes) < 0:
         raise SystemExit("--mujoco-episodes must be >= 0")
     ckpt_path = args.checkpoint.resolve()
-    payload, cfg, _manifest = validate_and_load_sim2real_checkpoint(
+    payload, cfg, _meta = validate_and_load_sim2real_checkpoint(
         ckpt_path,
         device="cpu",
         recipe_override=args.recipe,
         default_recipe_path=DEFAULT_RECIPE_PATH,
         require_resolved_config=False,
-        require_manifest=not bool(args.allow_unverified_checkpoint),
+        require_meta=not bool(args.allow_unverified_checkpoint),
         require_critic=False,
     )
 

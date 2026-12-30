@@ -1,4 +1,4 @@
-"""Safe manifest verification and weights-only loading for Sim2Real RL checkpoints."""
+"""Safe checkpoint metadata verification and weights-only loading for Sim2Real RL checkpoints."""
 
 from __future__ import annotations
 
@@ -24,11 +24,11 @@ def _file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def manifest_path_for(checkpoint_path: str | Path) -> Path:
-    return Path(checkpoint_path).resolve().with_suffix(".checkpoint_manifest.json")
+def meta_path_for(checkpoint_path: str | Path) -> Path:
+    return Path(checkpoint_path).resolve().with_suffix(".checkpoint_meta.json")
 
 
-def write_sim2real_checkpoint_manifest(
+def write_sim2real_checkpoint_meta(
     checkpoint_path: str | Path,
     *,
     resolved_config_path: str | Path,
@@ -36,7 +36,7 @@ def write_sim2real_checkpoint_manifest(
     action_dim: int = SIM2REAL_ACTION_DIM,
     action_contract: str = SIM2REAL_ACTION_CONTRACT,
 ) -> Path:
-    """Write a SHA-256 integrity manifest beside a Sim2Real RSL-RL checkpoint."""
+    """Write SHA-256 integrity metadata beside a Sim2Real RSL-RL checkpoint."""
     ckpt = Path(checkpoint_path).resolve()
     cfg_path = Path(resolved_config_path).resolve()
     if not ckpt.is_file():
@@ -55,12 +55,12 @@ def write_sim2real_checkpoint_manifest(
         "action_dim": int(action_dim),
         "executor_action_contract": str(action_contract),
     }
-    target = manifest_path_for(ckpt)
+    target = meta_path_for(ckpt)
     target.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return target
 
 
-def validate_sim2real_checkpoint_manifest(
+def validate_sim2real_checkpoint_meta(
     checkpoint_path: str | Path,
     *,
     resolved_config_path: Path | None = None,
@@ -70,18 +70,18 @@ def validate_sim2real_checkpoint_manifest(
 ) -> dict[str, Any]:
     """Verify checkpoint and resolved-config hashes before any torch deserialization."""
     ckpt = Path(checkpoint_path).resolve()
-    mpath = manifest_path_for(ckpt)
+    mpath = meta_path_for(ckpt)
     if not mpath.is_file():
         raise FileNotFoundError(
-            f"missing checkpoint manifest beside {ckpt.name}: {mpath}; "
-            "refusing to load unverified checkpoint (generate or re-export manifest first)"
+            f"missing checkpoint metadata beside {ckpt.name}: {mpath}; "
+            "refusing to load unverified checkpoint (generate or re-export metadata first)"
         )
     try:
         data = json.loads(mpath.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
-        raise ValueError(f"invalid checkpoint manifest {mpath}: {exc}") from exc
+        raise ValueError(f"invalid checkpoint metadata {mpath}: {exc}") from exc
     if not isinstance(data, dict):
-        raise ValueError(f"checkpoint manifest must be a JSON object: {mpath}")
+        raise ValueError(f"checkpoint metadata must be a JSON object: {mpath}")
 
     failures: list[str] = []
     if data.get("format_version") != 1:
@@ -112,7 +112,7 @@ def validate_sim2real_checkpoint_manifest(
                 failures.append("config_sha256")
 
     if failures:
-        raise ValueError(f"Sim2Real checkpoint manifest mismatch ({ckpt.name}): {', '.join(failures)}")
+        raise ValueError(f"Sim2Real checkpoint metadata mismatch ({ckpt.name}): {', '.join(failures)}")
     return data
 
 
@@ -123,10 +123,10 @@ def validate_and_load_sim2real_checkpoint(
     recipe_override: str | Path | None = None,
     default_recipe_path: str | Path | None = None,
     require_resolved_config: bool = True,
-    require_manifest: bool = True,
+    require_meta: bool = True,
     require_critic: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any] | None]:
-    """Validate config & manifest first, then deserialize checkpoint with ``weights_only=True``."""
+    """Validate config & checkpoint metadata first, then deserialize checkpoint with ``weights_only=True``."""
     ckpt = Path(checkpoint_path).resolve()
     if not ckpt.is_file():
         raise FileNotFoundError(f"checkpoint not found: {ckpt}")
@@ -158,18 +158,18 @@ def validate_and_load_sim2real_checkpoint(
             f"expected ({SIM2REAL_POLICY_OBS_DIM}, {SIM2REAL_ACTION_DIM}) policy I/O, got ({num_obs}, {num_actions})"
         )
 
-    manifest: dict[str, Any] | None = None
-    mpath = manifest_path_for(ckpt)
-    if require_manifest:
-        # Always bind the manifest check strictly to the config file actually loaded and returned.
-        manifest = validate_sim2real_checkpoint_manifest(
+    meta: dict[str, Any] | None = None
+    mpath = meta_path_for(ckpt)
+    if require_meta:
+        # Always bind the metadata check strictly to the config file actually loaded and returned.
+        meta = validate_sim2real_checkpoint_meta(
             ckpt,
             resolved_config_path=cfg_source,
             expected_obs_dim=num_obs,
             expected_action_dim=num_actions,
         )
     elif mpath.is_file() and recipe_override is None and cfg_source == beside_cfg:
-        manifest = validate_sim2real_checkpoint_manifest(
+        meta = validate_sim2real_checkpoint_meta(
             ckpt,
             resolved_config_path=cfg_source,
             expected_obs_dim=num_obs,
@@ -183,4 +183,4 @@ def validate_and_load_sim2real_checkpoint(
         raise KeyError(f"checkpoint missing 'actor_state_dict': {ckpt}")
     if require_critic and "critic_state_dict" not in payload:
         raise KeyError(f"checkpoint missing 'critic_state_dict': {ckpt}")
-    return payload, cfg, manifest
+    return payload, cfg, meta

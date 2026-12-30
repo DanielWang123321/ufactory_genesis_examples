@@ -256,12 +256,12 @@ def load_actor_only(
     *,
     device: str = "cpu",
 ) -> tuple[MLPModel, dict[str, Any]]:
-    """Verify manifest & config first, then load ONLY the Actor with ``weights_only=True``."""
-    payload, cfg, _manifest = validate_and_load_sim2real_checkpoint(
+    """Verify checkpoint metadata & config first, then load ONLY the Actor with ``weights_only=True``."""
+    payload, cfg, _meta = validate_and_load_sim2real_checkpoint(
         checkpoint_path,
         device=device,
         require_resolved_config=True,
-        require_manifest=True,
+        require_meta=True,
         require_critic=False,
     )
     actor_cfg = deepcopy(cfg["train"]["actor"])

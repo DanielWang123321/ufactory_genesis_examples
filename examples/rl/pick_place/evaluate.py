@@ -245,7 +245,7 @@ def main() -> None:
             parser.error(f"--framework {args.framework} does not match checkpoint framework {framework}")
         if framework == "rsl_rl":
             require_rsl_runtime()
-            loaded_state, artifact, manifest = validate_and_load_rsl_checkpoint(
+            loaded_state, artifact, meta = validate_and_load_rsl_checkpoint(
                 checkpoint,
                 config_path,
                 map_location="cpu",
@@ -258,7 +258,7 @@ def main() -> None:
             )
         else:
             require_sb3_runtime()
-            artifact, manifest = validate_checkpoint_artifacts(
+            artifact, meta = validate_checkpoint_artifacts(
                 checkpoint,
                 config_path,
                 expected_task="pick_place",
@@ -276,7 +276,7 @@ def main() -> None:
         extra_meta = {
             "framework": framework,
             "checkpoint": str(checkpoint),
-            "checkpoint_sha256": manifest.checkpoint_sha256,
+            "checkpoint_sha256": meta.checkpoint_sha256,
             "config_sha256": artifact["config_sha256"],
             "urdf_sha256": hashlib.sha256(Path(robot_urdf(PICK_PLACE_ROBOT, PICK_PLACE_URDF)).read_bytes()).hexdigest(),
         }
@@ -330,7 +330,7 @@ def main() -> None:
         from ufactory.training.sb3 import sb3_inference_policy, validate_and_load_sb3_checkpoint
 
         assert checkpoint is not None
-        model, vec_stats, _cfg, _manifest = validate_and_load_sb3_checkpoint(
+        model, vec_stats, _cfg, _meta = validate_and_load_sb3_checkpoint(
             checkpoint,
             checkpoint.parent / "config.yaml",
             env=None,

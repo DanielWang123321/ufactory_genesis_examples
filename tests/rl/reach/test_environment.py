@@ -558,7 +558,7 @@ def test_realtime_clock_delays_deadline_after_overrun(monkeypatch):
 def _write_dummy_reach_checkpoint(directory: Path) -> Path:
     from ufactory.training import (
         load_training_config,
-        write_checkpoint_manifest,
+        write_checkpoint_meta,
         write_training_config,
     )
 
@@ -578,7 +578,7 @@ def _write_dummy_reach_checkpoint(directory: Path) -> Path:
     )
     checkpoint = directory / "model_0.pt"
     torch.save({"actor_state_dict": {}, "critic_state_dict": {}, "iter": 0}, checkpoint)
-    write_checkpoint_manifest(
+    write_checkpoint_meta(
         checkpoint,
         training_config=load_training_config(config_path),
         executor_action_contract="normalized_joint_position_delta",
@@ -666,7 +666,7 @@ def test_evaluate_rejects_mismatched_summary_json_count_before_gs_init(tmp_path,
 
 def test_evaluate_batches_multiple_checkpoints_and_seeds_on_single_env(tmp_path, monkeypatch):
     pytest.importorskip("rsl_rl")
-    from ufactory.training import load_training_config, write_checkpoint_manifest
+    from ufactory.training import load_training_config, write_checkpoint_meta
 
     from examples.rl.reach import evaluate
 
@@ -675,7 +675,7 @@ def test_evaluate_batches_multiple_checkpoints_and_seeds_on_single_env(tmp_path,
     ckpt_a = _write_dummy_reach_checkpoint(ckpt_dir)
     ckpt_b = ckpt_dir / "model_25.pt"
     torch.save({"actor_state_dict": {"weight": 1}, "critic_state_dict": {}, "iter": 25}, ckpt_b)
-    write_checkpoint_manifest(
+    write_checkpoint_meta(
         ckpt_b,
         training_config=load_training_config(ckpt_dir / "config.yaml"),
         executor_action_contract="normalized_joint_position_delta",

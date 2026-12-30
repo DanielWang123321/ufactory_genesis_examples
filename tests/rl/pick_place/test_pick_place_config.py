@@ -255,7 +255,7 @@ def test_pick_place_provenance_matches_runtime_contract_keys(tmp_path: Path) -> 
 
 def test_pick_place_provenance_sources_include_custom_recipe_and_runtime_sources(tmp_path: Path) -> None:
     import ufactory
-    from ufactory.config import discover_asset_store, resolve_runtime_config_sources
+    from ufactory.config import discover_asset_locator, resolve_runtime_config_sources
 
     from examples.rl.pick_place.train import _provenance_sources
 
@@ -268,5 +268,5 @@ def test_pick_place_provenance_sources_include_custom_recipe_and_runtime_sources
         runtime_config=runtime_cfg,
     )
     assert custom_recipe.resolve() in sources
-    for rt_src in resolve_runtime_config_sources(runtime_cfg, discover_asset_store()):
+    for rt_src in resolve_runtime_config_sources(runtime_cfg, discover_asset_locator()):
         assert rt_src.resolve() in sources

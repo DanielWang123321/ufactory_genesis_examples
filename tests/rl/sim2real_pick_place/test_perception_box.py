@@ -79,7 +79,7 @@ def test_g2_pad_heights_include_camera_stand() -> None:
 
 
 def test_offline_16_frame_replay_and_trial_trajectory_check(tmp_path: Path) -> None:
-    if not (REPLAY_DIR / "manifest.json").is_file():
+    if not (REPLAY_DIR / "capture_meta.json").is_file():
         pytest.skip("live replay captures missing")
     summary = replay_directory(REPLAY_DIR, tmp_path)
     assert summary["total_frames"] == 16

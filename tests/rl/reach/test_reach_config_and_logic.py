@@ -17,7 +17,7 @@ from ufactory.training import (
     load_training_config,
     runtime_env_contract,
     validate_checkpoint_artifacts,
-    write_checkpoint_manifest,
+    write_checkpoint_meta,
     write_training_config,
 )
 
@@ -225,7 +225,7 @@ def test_legacy_reach_checkpoint_requests_retraining(tmp_path: Path) -> None:
     )
     checkpoint = tmp_path / "model_0.pt"
     torch.save({"actor_state_dict": {}, "critic_state_dict": {}}, checkpoint)
-    write_checkpoint_manifest(
+    write_checkpoint_meta(
         checkpoint,
         training_config=load_training_config(config),
         executor_action_contract="normalized_joint_position_delta",
@@ -251,7 +251,7 @@ def test_reach_checkpoint_rejects_non_5mm_success_distance(tmp_path: Path) -> No
     )
     checkpoint = tmp_path / "model_0.pt"
     torch.save({"actor_state_dict": {}, "critic_state_dict": {}}, checkpoint)
-    write_checkpoint_manifest(
+    write_checkpoint_meta(
         checkpoint,
         training_config=load_training_config(config),
         executor_action_contract="normalized_joint_position_delta",
@@ -311,12 +311,12 @@ def test_reach_checkpoint_is_decoupled_from_gripper_and_global_runtime_hash(tmp_
     )
     checkpoint = tmp_path / "model_299.pt"
     torch.save({"actor_state_dict": {}, "critic_state_dict": {}}, checkpoint)
-    write_checkpoint_manifest(
+    write_checkpoint_meta(
         checkpoint,
         training_config=load_training_config(config),
         executor_action_contract="normalized_joint_position_delta",
     )
-    validated_cfg, manifest = validate_checkpoint_artifacts(
+    validated_cfg, meta = validate_checkpoint_artifacts(
         checkpoint,
         config,
         expected_task="reach",
@@ -326,7 +326,7 @@ def test_reach_checkpoint_is_decoupled_from_gripper_and_global_runtime_hash(tmp_
         task_validator=validate_reach_checkpoint_contract,
     )
     assert validated_cfg["task"] == "reach"
-    assert manifest.robot_key == "xarm6_1305"
+    assert meta.robot_key == "xarm6_1305"
 
 
 def test_legacy_32_substep_reach_checkpoint_requires_explicit_override(tmp_path: Path) -> None:
@@ -349,7 +349,7 @@ def test_legacy_32_substep_reach_checkpoint_requires_explicit_override(tmp_path:
     )
     legacy_50hz_ckpt = tmp_path / "model_legacy_50hz.pt"
     torch.save({"actor_state_dict": {}, "critic_state_dict": {}}, legacy_50hz_ckpt)
-    write_checkpoint_manifest(
+    write_checkpoint_meta(
         legacy_50hz_ckpt,
         training_config=load_training_config(legacy_50hz_cfg),
         executor_action_contract="normalized_joint_position_delta",
@@ -378,7 +378,7 @@ def test_legacy_32_substep_reach_checkpoint_requires_explicit_override(tmp_path:
     )
     checkpoint = tmp_path / "model_275.pt"
     torch.save({"actor_state_dict": {}, "critic_state_dict": {}}, checkpoint)
-    write_checkpoint_manifest(
+    write_checkpoint_meta(
         checkpoint,
         training_config=load_training_config(config),
         executor_action_contract="normalized_joint_position_delta",
@@ -448,7 +448,7 @@ def test_reach_rejects_mismatched_action_contract_and_matches_provenance_hash(tm
     artifact = load_training_config(cfg_path)
     ckpt_path = tmp_path / "model_0.pt"
     ckpt_path.write_bytes(b"dummy checkpoint")
-    write_checkpoint_manifest(
+    write_checkpoint_meta(
         ckpt_path,
         training_config=artifact,
         executor_action_contract="unrelated_joint_velocity",
@@ -465,12 +465,12 @@ def test_reach_rejects_mismatched_action_contract_and_matches_provenance_hash(tm
             task_validator=validate_reach_checkpoint_contract,
         )
 
-    write_checkpoint_manifest(
+    write_checkpoint_meta(
         ckpt_path,
         training_config=artifact,
         executor_action_contract=REACH_ACTION_CONTRACT,
     )
-    _, manifest = validate_checkpoint_artifacts(
+    _, meta = validate_checkpoint_artifacts(
         ckpt_path,
         cfg_path,
         expected_task="reach",
@@ -480,7 +480,7 @@ def test_reach_rejects_mismatched_action_contract_and_matches_provenance_hash(tm
         runtime_env_keys=REACH_RUNTIME_ENV_CONTRACT_KEYS,
         task_validator=validate_reach_checkpoint_contract,
     )
-    assert manifest.executor_action_contract == REACH_ACTION_CONTRACT
+    assert meta.executor_action_contract == REACH_ACTION_CONTRACT
 
     prov_path = tmp_path / "run_provenance.json"
     write_run_provenance(

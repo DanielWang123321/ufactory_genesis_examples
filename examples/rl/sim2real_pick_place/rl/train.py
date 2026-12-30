@@ -22,7 +22,7 @@ if str(REPO_ROOT) not in sys.path:
 from ufactory.training.rsl_rl import RslRlVecEnvWrapper
 
 from examples.rl.sim2real_pick_place.gripper_profile import DEFAULT_GRIPPER, SUPPORTED_GRIPPERS
-from examples.rl.sim2real_pick_place.rl.checkpoint import write_sim2real_checkpoint_manifest
+from examples.rl.sim2real_pick_place.rl.checkpoint import write_sim2real_checkpoint_meta
 from examples.rl.sim2real_pick_place.rl.env import DEFAULT_RECIPE_PATH, Sim2RealBoxPickPlaceEnv
 
 
@@ -109,9 +109,9 @@ def main() -> None:
     saved_paths: set[Path] = set()
     orig_save = runner.save
 
-    def _save_with_manifest(path: str, infos: dict[str, Any] | None = None) -> None:
+    def _save_with_meta(path: str, infos: dict[str, Any] | None = None) -> None:
         orig_save(path, infos)
-        write_sim2real_checkpoint_manifest(
+        write_sim2real_checkpoint_meta(
             path,
             resolved_config_path=resolved_cfg_path,
             observation_dim=int(env_cfg.get("num_obs", 33)),
@@ -119,7 +119,7 @@ def main() -> None:
         )
         saved_paths.add(Path(path).resolve())
 
-    runner.save = _save_with_manifest  # type: ignore[method-assign]
+    runner.save = _save_with_meta  # type: ignore[method-assign]
 
     # Instrument periodic metrics dump via runner.save / log interception.
     metrics_path = out_dir / "training_metrics.jsonl"

@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- **Breaking (Terminology Cleanup — Align `AssetLocator` / `CheckpointMeta` / `capture_meta.json` with `ufactory-genesis`):** Updated `reach`, `pick_place`, and `sim2real_pick_place` to use `discover_asset_locator()`, `CheckpointMeta`, `write_checkpoint_meta()`, and sidecar suffix `*.checkpoint_meta.json` (renaming `sim2real_pick_place/rl/checkpoint.py` helpers to `meta_path_for()`, `write_sim2real_checkpoint_meta()`, `validate_sim2real_checkpoint_meta()`, and `require_meta`, and renaming offline D435 replay capture metadata in `perception.py` to `capture_meta.json`).
+
 ## [0.1.1] — 2026-12-25
 
 ### Added
