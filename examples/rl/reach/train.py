@@ -38,7 +38,7 @@ from ufactory.training import (
     load_training_recipe,
     validate_and_load_rsl_checkpoint,
     validate_checkpoint_artifacts,
-    write_artifact_inventory,
+    write_checkpoint_index,
     write_run_provenance,
     write_training_config,
 )
@@ -410,7 +410,7 @@ def main() -> None:
     finally:
         gs.destroy()
     ckpt_pattern = "model_*.zip" if framework == "sb3" else "model_*.pt"
-    write_artifact_inventory(
+    write_checkpoint_index(
         log_dir / "artifacts.yaml",
         training_config=artifact,
         checkpoints=sorted(log_dir.glob(ckpt_pattern), key=_checkpoint_iteration),

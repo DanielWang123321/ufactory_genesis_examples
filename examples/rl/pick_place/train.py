@@ -37,7 +37,7 @@ from ufactory.training import (
     load_training_recipe,
     validate_and_load_rsl_checkpoint,
     validate_checkpoint_artifacts,
-    write_artifact_inventory,
+    write_checkpoint_index,
     write_run_provenance,
     write_training_config,
 )
@@ -567,7 +567,7 @@ def main() -> None:
             checkpoints = sorted(log_dir.glob("model_*.zip"))
             best_ckpt = log_dir / "model_best.zip"
         selected = best_ckpt if best_ckpt.is_file() else final_ckpt
-        write_artifact_inventory(
+        write_checkpoint_index(
             log_dir / "artifacts.yaml",
             training_config=training_config,
             checkpoints=checkpoints,
