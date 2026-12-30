@@ -218,10 +218,10 @@ def _validate_pick_place_runtime_overrides(config_path: str | Path | None) -> No
     import yaml
 
     try:
-        overlay = yaml.safe_load(Path(config_path).expanduser().read_text(encoding="utf-8"))
+        override = yaml.safe_load(Path(config_path).expanduser().read_text(encoding="utf-8"))
     except (OSError, yaml.YAMLError) as exc:
         raise ConfigError(f"cannot read pick-place RL runtime configuration: {exc}") from exc
-    if not isinstance(overlay, dict) or overlay.get("format_version") != 1:
+    if not isinstance(override, dict) or override.get("format_version") != 1:
         raise ConfigError("pick-place RL runtime configuration requires format_version 1")
 
     def validate(mapping: dict[str, Any], prefix: str = "") -> None:
@@ -236,7 +236,7 @@ def _validate_pick_place_runtime_overrides(config_path: str | Path | None) -> No
             elif field not in _PICK_PLACE_RUNTIME_OVERRIDES:
                 raise ConfigError(f"unsupported pick-place RL runtime override: {field}")
 
-    validate(overlay)
+    validate(override)
 
 
 def load_pick_place_rl_runtime_config(robot: str, *, config_path: str | Path | None = None) -> Any:

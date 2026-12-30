@@ -208,10 +208,10 @@ build_train_config("examples/rl/reach/recipe.yaml", experiment_name="test", max_
 
 @pytest.mark.parametrize("distance", [0.004, 0.006, 0.01])
 def test_reach_rejects_non_5mm_success_distance(tmp_path: Path, distance: float) -> None:
-    overlay = tmp_path / "runtime.yaml"
-    overlay.write_text(f"format_version: 1\ntask:\n  parameters:\n    success_distance_m: {distance}\n")
+    override_yaml = tmp_path / "runtime.yaml"
+    override_yaml.write_text(f"format_version: 1\ntask:\n  parameters:\n    success_distance_m: {distance}\n")
     with pytest.raises(ValueError, match="success_distance_m must be 0.005"):
-        build_reach_task_configs("xarm6", recipe_path=RECIPE, runtime_config_path=overlay)
+        build_reach_task_configs("xarm6", recipe_path=RECIPE, runtime_config_path=override_yaml)
 
 
 def test_legacy_reach_checkpoint_requests_retraining(tmp_path: Path) -> None:
@@ -395,15 +395,15 @@ def test_legacy_32_substep_reach_checkpoint_requires_explicit_override(tmp_path:
             task_validator=validate_reach_checkpoint_contract,
         )
 
-    overlay = tmp_path / "legacy_32.yaml"
-    overlay.write_text(
+    override_yaml = tmp_path / "legacy_32.yaml"
+    override_yaml.write_text(
         "format_version: 1\nsimulation:\n  substeps: 32\n  constraint_time_constant_s: 0.00125\n",
         encoding="utf-8",
     )
     legacy_expected_env, _, _ = build_reach_task_configs(
         "xarm6",
         recipe_path=RECIPE,
-        runtime_config_path=overlay,
+        runtime_config_path=override_yaml,
     )
     validated_cfg, _ = validate_checkpoint_artifacts(
         checkpoint,
@@ -426,13 +426,15 @@ def test_reach_rejects_mismatched_action_contract_and_matches_provenance_hash(tm
 
     from examples.rl.reach.config import REACH_ACTION_CONTRACT
 
-    overlay = tmp_path / "custom_runtime.yaml"
-    overlay.write_text("format_version: 1\ntask:\n  parameters:\n    episode_length_s: 0.16\n", encoding="utf-8")
-    rt_cfg = load_runtime_config("xarm6", task="reach", config_path=overlay)
+    override_yaml = tmp_path / "custom_runtime.yaml"
+    override_yaml.write_text("format_version: 1\ntask:\n  parameters:\n    episode_length_s: 0.16\n", encoding="utf-8")
+    rt_cfg = load_runtime_config("xarm6", task="reach", config_path=override_yaml)
     resolved_sources = resolve_runtime_config_sources(rt_cfg)
-    assert overlay.resolve() in resolved_sources
+    assert override_yaml.resolve() in resolved_sources
 
-    env_cfg, reward_cfg, robot_cfg = build_reach_task_configs("xarm6", recipe_path=RECIPE, runtime_config_path=overlay)
+    env_cfg, reward_cfg, robot_cfg = build_reach_task_configs(
+        "xarm6", recipe_path=RECIPE, runtime_config_path=override_yaml
+    )
     cfg_path = tmp_path / "config.yaml"
     write_training_config(
         cfg_path,

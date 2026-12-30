@@ -45,7 +45,7 @@ def test_pick_place_rl_rejects_non_xarm6_robots() -> None:
 
 
 @pytest.mark.parametrize(
-    "overlay",
+    "override",
     [
         {"arm": {"kp": [1] * 6}},
         {"robot": {"urdf": "xarm6_1305.urdf"}},
@@ -57,9 +57,9 @@ def test_pick_place_rl_rejects_non_xarm6_robots() -> None:
         {"simulation": {"g2": {"position_mm": 10}}},
     ],
 )
-def test_pick_place_rejects_unused_runtime_overrides(tmp_path: Path, overlay: dict) -> None:
+def test_pick_place_rejects_unused_runtime_overrides(tmp_path: Path, override: dict) -> None:
     path = tmp_path / "runtime.yaml"
-    path.write_text(_yaml({"format_version": 1, **overlay}), encoding="utf-8")
+    path.write_text(_yaml({"format_version": 1, **override}), encoding="utf-8")
     with pytest.raises(ValueError, match="unsupported pick-place RL runtime override"):
         load_pick_place_rl_runtime_config("xarm6", config_path=path)
 
