@@ -35,7 +35,7 @@ pip install -e ".[rl,dev]"
 完整学习顺序见[示例总览](examples/README_zh.md)与 [RL 索引](examples/rl/README_zh.md)。Reach 与 Pick & Place 预训练检查点托管于 Hugging Face（[`UFACTORY-Developer/ufactory_genesis_rl`](https://huggingface.co/UFACTORY-Developer/ufactory_genesis_rl)）。
 
 1. **[Reach：目标到达](examples/rl/reach/README_zh.md)**：裸臂末端到达（`xarm5`、`xarm6`、`xarm7`、`uf850`、`lite6`），成功距离 `< 5 mm`（支持 RSL-RL PPO 与 SB3 PPO/SAC）。
-2. **[Pick & Place：桌面抓放](examples/rl/pick_place/README_zh.md)**：xArm6 + Gripper G2 桌面抓放方块（`g2_calibrated_v1`，v5 契约）。
+2. **[Pick & Place：桌面抓放](examples/rl/pick_place/README_zh.md)**：xArm6 + Gripper G2 桌面抓放方块（`g2_calibrated_v1`，v5 动作模式）。
 3. **[Sim2Real Pick & Place：抓方块装箱](examples/rl/sim2real_pick_place/README_zh.md)**：xArm6 + Gripper G2 / Robotiq 2F-85（零样本复用）+ RealSense D435 无力觉 Asymmetric PPO（`obs["policy"]` 33D / `obs["critic"]` 52D），含 Stage A 确定性基线与分级真机执行器。
 
 > Sim2Real 真机运行须严格按 `dry-run` → `air-test --confirm-motion` → `live --confirm-motion` 逐级放行，严禁自动清错；详见 [docs/sim2real_guide.md](docs/sim2real_guide.md) 与 [SECURITY.md](SECURITY.md)。

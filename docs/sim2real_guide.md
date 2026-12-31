@@ -8,8 +8,8 @@
 2. 必须逐级放行：`--mode dry-run`（只读；视觉定位失败或首步护栏拒绝均非 0 退出）→ `--mode air-test --confirm-motion`（`+80 mm` 悬空）→ `--mode live --confirm-motion`。
 3. 首次实机建议 `--speed-scale 0.6`，急停按钮可达，桌面清空，红块放入安全抓区 `X∈[275,505], Y∈[-210,95] mm`。
 4. 运动模式加载权重时强制要求同目录下存在配套 `resolved_config.yaml` 与 `*.checkpoint_meta.json`（元数据校验通过后才以 `weights_only=True` 加载 Actor）。
-5. 标定文件绑定：传入 `--calib` 时强制校验相机型号为 `d435`、相机 SN 与实机一致、以及运动模式下包含且匹配机械臂 `robot_sn`，并按 `color` 参考流解析外参；未传 `--calib` 时默认使用 `ufactory-genesis` 资产仓中的 URDF + D435 CAD 外参（推荐优先使用并核验 `dry-run` 桌面高度偏差在 `±3 mm` 内）。
-6. 故障、护栏拒绝与持物超时策略：设备身份校验通过前失败不会向设备发送 `set_state(4)`；进入运动会话后若发生读取/下发异常、任意 `guard_reject:*`（含加速度限幅后目标、插值子步与非有限 IK 检查失败），或超时结束时仍处于夹持/未确认松开（`live` 模式开度 `< 55 mm` 或读爪失败），执行器立即发送 `set_state(4)` 就地停机、不自动切模式/张爪/回扫描位、不继续下一轮并以非 0 退出码终止。
+5. 标定文件绑定：传入 `--calib` 时强制校验相机型号为 `d435`、相机 SN 与实机一致、以及运动模式下包含且匹配机械臂 `robot_sn`，并按 `color` 参考流解析外参；未传 `--calib` 时默认使用 `ufactory-genesis` 内置资产中的 URDF + D435 CAD 外参（推荐优先使用并核验 `dry-run` 桌面高度偏差在 `±3 mm` 内）。
+6. 故障、护栏拒绝与持物超时策略：设备身份校验通过前失败不会向设备发送 `set_state(4)`；进入运动流程后若发生读取/下发异常、任意 `guard_reject:*`（含加速度限幅后目标、插值子步与非有限 IK 检查失败），或超时结束时仍处于夹持/未确认松开（`live` 模式开度 `< 55 mm` 或读爪失败），执行器立即发送 `set_state(4)` 就地停机、不自动切模式/张爪/回扫描位、不继续下一轮并以非 0 退出码终止。
 7. 验收判据边界：扫描位腕部 D435 无法直视箱底，`grasp_detected`（仅认硬件 `caught`）、`release_detected`（须在合理持物开度或持续 `caught` 下进入箱口且指垫中心高度 `>= rim_z` 后由夹持转为张开释放；箱外/箱内空合至 `< 22 mm` 且未 `caught` 时立即清零 `carrying_cube`/`held_over_box`）与 `spawn_zone_cleared`（前置校验 RGB 曝光、有效深度覆盖、桌面平面拟合与 spawn ROI 可见性，黑帧/零深度统一判 `indeterminate`，起始区残留红块判未清空）均为**代理信号**，`passed_20_95` 仅统计 `mode == "live"` 且仍须人工或箱内视角确认真实落箱。
 
 ## 内置真机加固机制（`rl_runner.py` / `gripper_spec.py` / `perception.py` / `box_geometry.py`）

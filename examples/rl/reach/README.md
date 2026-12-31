@@ -199,7 +199,7 @@ python -m examples.rl.reach.visualize \
 | `train_config.yaml` | Number of parallel environments, reward weights, PPO hyperparameters |
 | `assets/configs/tasks/reach.yaml` | Shared task parameters resolved from the installed `ufactory-genesis` package assets (not local to this repo): control period, episode length, success distance, action scaling, default target workspace (with `250 Hz` / `substeps = 2` firmware servo stepping) |
 | `assets/configs/tasks/robots/*_reach.yaml` | Per-robot bare-arm URDF and initial joint pose resolved from `ufactory-genesis`; `lite6` also sets a smaller target workspace |
-| `config.py`, `evaluation.py`, `logic.py`, `runtime.py` | Local task configuration, evaluation/selection helpers, reward/termination logic, and cache/backend runtime setup |
+| `config.py`, `evaluation.py`, `logic.py`, `env_setup.py` | Local task configuration, evaluation/selection helpers, reward/termination logic, and cache/backend runtime setup |
 | `env.py` | Training and evaluation environment: state initialization, action execution, rewards and episode metrics |
 | `realtime_env.py`, `realtime_viewer.py` | Real-time inference: reuses the training environment with its own scene layout, success hold and real-time stepping |
 | `train.py`, `evaluate.py`, `visualize.py`, `run_experiments.py` | Command-line entry points |

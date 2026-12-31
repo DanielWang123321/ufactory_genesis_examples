@@ -199,7 +199,7 @@ python -m examples.rl.reach.visualize \
 | `train_config.yaml` | 并行环境数、奖励权重、PPO 超参数 |
 | `assets/configs/tasks/reach.yaml` | 从已安装的 `ufactory-genesis` 内置资产解析的公共任务参数（非本仓库本地文件）：控制周期、回合时长、成功距离、动作缩放、默认目标空间（配合运行时 `250 Hz` / `substeps = 2` 固件伺服步进） |
 | `assets/configs/tasks/robots/*_reach.yaml` | 从 `ufactory-genesis` 解析的各机型裸臂 URDF 与初始关节角；`lite6` 另设较小目标空间 |
-| `config.py`、`evaluation.py`、`logic.py`、`runtime.py` | 本地任务配置、评估/筛选辅助逻辑、奖励与终止判定，以及缓存与后端运行时设置 |
+| `config.py`、`evaluation.py`、`logic.py`、`env_setup.py` | 本地任务配置、评估/筛选辅助逻辑、奖励与终止判定，以及缓存与后端运行时设置 |
 | `env.py` | 训练与评估环境：状态初始化、动作执行、奖励和回合统计 |
 | `realtime_env.py`、`realtime_viewer.py` | 实时推理：复用训练环境，另设场景布局、成功保持和实时步进 |
 | `train.py`、`evaluate.py`、`visualize.py`、`run_experiments.py` | 命令行入口 |
