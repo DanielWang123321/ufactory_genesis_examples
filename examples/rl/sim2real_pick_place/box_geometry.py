@@ -62,7 +62,7 @@ DEFAULT_IP: str | None = None
 DEFAULT_EXPECTED_SN: str | None = None
 DEFAULT_CAMERA_SN: str | None = None
 DEFAULT_KINEMATICS_YAML: Path | None = None
-DEFAULT_PACKAGING_YAML = _ASSET_LOCATOR.require("assets/configs/tasks/packaging_showcase.yaml")
+DEFAULT_PACKAGING_YAML = _ASSET_LOCATOR.require("assets/configs/tasks/packaging.yaml")
 
 JOINT_NAMES_6: tuple[str, ...] = ("joint1", "joint2", "joint3", "joint4", "joint5", "joint6")
 
@@ -108,7 +108,7 @@ G2_DEFAULT_SPEED_MM_S = 112
 
 @dataclass(frozen=True)
 class BoxTaskSpec:
-    """Packaging box and cube specification loaded from ``packaging_showcase.yaml``."""
+    """Packaging box and cube specification loaded from ``packaging.yaml``."""
 
     cube_size_m: float
     cube_mass_kg: float

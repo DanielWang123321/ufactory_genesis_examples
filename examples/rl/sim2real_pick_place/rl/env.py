@@ -148,7 +148,7 @@ class Sim2RealBoxPickPlaceEnv:
         self.dtype = gs.tc_float
         torch.manual_seed(int(seed))
 
-        self.robot_config = load_robot_config("xarm6", gripper=self.gripper_name, task="packaging_showcase")
+        self.robot_config = load_robot_config("xarm6", gripper=self.gripper_name, task="packaging")
         self.box_spec = BoxTaskSpec.from_packaging_yaml()
         self.urdf_path = compose_calibrated_urdf(DEFAULT_EXPECTED_SN, gripper=self.gripper_name)
         self.z_desk_nominal = float(self.cfg.get("z_desk_m", -0.0061))

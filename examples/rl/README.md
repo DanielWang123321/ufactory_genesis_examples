@@ -10,6 +10,6 @@ Core environments implement the framework-agnostic `ufactory.training.BatchedEnv
 2. **[Pick & Place — tabletop](pick_place/README.md)**: use xArm6 + Gripper G2 to grasp, lift and transfer a cube, then set it down and release it at a tabletop target. The cube start position is sampled uniformly at random in `x ∈ [300, 500] mm`, `y ∈ [-200, 200] mm` with a fixed target at `(300, 300) mm`.
 3. **[Sim2Real Pick & Place — box packing](sim2real_pick_place/README.md)**: xArm6 + Gripper G2 / Robotiq 2F-85 (zero-shot reuse) + RealSense D435 force-free Asymmetric PPO (`obs["policy"]` 33D / `obs["critic"]` 52D) into a fixed `300×200×150 mm` box at `(300, 300) mm`, with Stage A deterministic baseline and staged hardware runner.
 
-The existing trajectory-controlled [packaging showcase](https://github.com/xArm-Developer/ufactory_genesis/blob/main/examples/simulation/packaging/README.md) lives in `ufactory_genesis`.
+The existing trajectory-controlled [packaging simulation](https://github.com/xArm-Developer/ufactory_genesis/blob/main/examples/simulation/packaging/README.md) lives in `ufactory_genesis`.
 
 [中文说明](README_zh.md)

@@ -38,7 +38,7 @@ from examples.rl.sim2real_pick_place.perception import (
 REPLAY_DIR = Path("dev/cameras/fov_alignment/results/live_xarm6_d435")
 
 
-def test_box_spec_matches_packaging_showcase() -> None:
+def test_box_spec_matches_packaging() -> None:
     spec = BoxTaskSpec.from_packaging_yaml()
     assert spec.cube_size_m == pytest.approx(0.030)
     assert spec.cube_mass_kg == pytest.approx(0.017)

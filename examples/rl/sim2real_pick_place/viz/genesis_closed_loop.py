@@ -424,7 +424,7 @@ def run_closed_loop(out_dir: Path, *, show_viewer: bool = False, gripper: str = 
 
     grip_spec = get_gripper_spec(gripper)
     out_dir.mkdir(parents=True, exist_ok=True)
-    config = load_robot_config("xarm6", gripper=grip_spec.name, task="packaging_showcase")
+    config = load_robot_config("xarm6", gripper=grip_spec.name, task="packaging")
     spec = BoxTaskSpec.from_packaging_yaml()
     urdf_path = compose_calibrated_urdf(DEFAULT_EXPECTED_SN, gripper=grip_spec.name)
     dt_s = 1.0 / float(config.simulation.rate_hz)
