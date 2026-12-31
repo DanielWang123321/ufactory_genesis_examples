@@ -62,7 +62,7 @@ python -m examples.rl.pick_place.evaluate \
   -B 32 --episodes 64 --seed 18001 --min-success-rate 0.98 --max-press-mm 1.0 --quiet-episodes
 ```
 
-`run_seeds.py` 同样支持 `--framework {rsl_rl,sb3}`（默认 `rsl_rl`）。`--framework sb3` 默认使用 Stable-Baselines3 PPO，亦可在自定义 `--recipe` 中配置 `train.sb3.algorithm: SAC`（及可选 `train.sb3.sac` 超参数）切换为 SAC；其余 SB3 算法（`TD3`/`A2C`/`DDPG`）由内置训练入口拒绝，可通过 `Sb3VecEnvWrapper` 直接驱动。`evaluate.py`、`visualize.py` 与 `train.py --resume` 按 **检查点元数据（`*.checkpoint_meta.json`）→ 同目录 `config.yaml` → 文件扩展名（`.pt` / `.zip`）** 的顺序自动识别框架；正式加载一律强制校验元数据完整性（显式传入 `--framework` 用于一致性校验，不绕过检测结果；续训时须使用算法匹配的 `--recipe`）。
+`run_seeds.py` 同样支持 `--framework {rsl_rl,sb3}`（默认 `rsl_rl`）。`--framework sb3` 默认使用 Stable-Baselines3 PPO，亦可在自定义 `--train-config` 中配置 `train.sb3.algorithm: SAC`（及可选 `train.sb3.sac` 超参数）切换为 SAC；其余 SB3 算法（`TD3`/`A2C`/`DDPG`）由内置训练入口拒绝，可通过 `Sb3VecEnvWrapper` 直接驱动。`evaluate.py`、`visualize.py` 与 `train.py --resume` 按 **检查点元数据（`*.checkpoint_meta.json`）→ 同目录 `config.yaml` → 文件扩展名（`.pt` / `.zip`）** 的顺序自动识别框架；正式加载一律强制校验元数据完整性（显式传入 `--framework` 用于一致性校验，不绕过检测结果；续训时须使用算法匹配的 `--train-config`）。
 
 ## 基准与预训练结果
 
@@ -113,6 +113,6 @@ python -m examples.rl.pick_place.visualize \
   --record outputs/rl/pick_place/xarm6-pick-place/seed-10/replay.mp4
 ```
 
-`-e` 指定 `outputs/rl/pick_place/` 下的实验名（仅适用于 `train.py` 与 `visualize.py`，`visualize.py` 按 `model_best` → `model_final` → 最新 `model_*` 顺序查找 `.pt` / SB3 `.zip`）；也可使用 `--checkpoint` 显式指定检查点文件。`--headless` 无需桌面窗口，`--record` 指定 MP4 输出路径。检查点、`config.yaml` 与对应的 `*.checkpoint_meta.json` 须放在同一目录；若元数据声明了归一化统计文件（`vec_normalize_file`），还须同时提供同目录对应的 `*.vec_normalize.json` 并通过 SHA-256 哈希校验（Pick & Place 默认配方关闭归一化，自定义配方启用时生效）。
+`-e` 指定 `outputs/rl/pick_place/` 下的实验名（仅适用于 `train.py` 与 `visualize.py`，`visualize.py` 按 `model_best` → `model_final` → 最新 `model_*` 顺序查找 `.pt` / SB3 `.zip`）；也可使用 `--checkpoint` 显式指定检查点文件。`--headless` 无需桌面窗口，`--record` 指定 MP4 输出路径。检查点、`config.yaml` 与对应的 `*.checkpoint_meta.json` 须放在同一目录；若元数据声明了归一化统计文件（`vec_normalize_file`），还须同时提供同目录对应的 `*.vec_normalize.json`（Pick & Place 默认训练配置关闭归一化，自定义训练配置启用时生效）。
 
-单独运行 `train`、`evaluate` 或 `visualize` 时，可用 `--recipe`、`--robot-config` 指定训练配方和场景配置。检查点会校验配置；修改任务配置后需重新训练。本任务使用 `g2_calibrated_v1` 物理配置与 `v5` 动作契约（`cartesian_and_g2_gap_delta_v5`），任务配置、评估指标与运行时辅助函数位于本地 `config.py`、`metrics.py` 与 `env_setup.py`，通用训练与校验复用 `ufactory.training`。
+单独运行 `train`、`evaluate` 或 `visualize` 时，可用 `--train-config`、`--robot-config` 指定训练配置和场景配置。检查点会校验配置；修改任务配置后需重新训练。本任务使用 `g2_calibrated_v1` 物理配置与 `v5` 动作模式（`cartesian_and_g2_gap_delta_v5`），任务配置、评估指标与运行时辅助函数位于本地 `config.py`、`metrics.py` 与 `env_setup.py`，通用训练与校验复用 `ufactory.training`。

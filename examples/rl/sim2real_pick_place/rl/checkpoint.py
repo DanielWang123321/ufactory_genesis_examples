@@ -106,8 +106,8 @@ def validate_and_load_sim2real_checkpoint(
     checkpoint_path: str | Path,
     *,
     device: str = "cpu",
-    recipe_override: str | Path | None = None,
-    default_recipe_path: str | Path | None = None,
+    config_override: str | Path | None = None,
+    default_config_path: str | Path | None = None,
     require_resolved_config: bool = True,
     require_meta: bool = True,
     require_critic: bool = False,
@@ -118,14 +118,14 @@ def validate_and_load_sim2real_checkpoint(
         raise FileNotFoundError(f"checkpoint not found: {ckpt}")
 
     beside_cfg = ckpt.parent / "resolved_config.yaml"
-    if recipe_override is not None:
-        cfg_source = Path(recipe_override).resolve()
+    if config_override is not None:
+        cfg_source = Path(config_override).resolve()
         if not cfg_source.is_file():
-            raise FileNotFoundError(f"recipe config not found: {cfg_source}")
+            raise FileNotFoundError(f"training config not found: {cfg_source}")
     elif beside_cfg.is_file():
         cfg_source = beside_cfg
-    elif not require_resolved_config and default_recipe_path is not None:
-        cfg_source = Path(default_recipe_path).resolve()
+    elif not require_resolved_config and default_config_path is not None:
+        cfg_source = Path(default_config_path).resolve()
     else:
         raise FileNotFoundError(f"missing resolved_config.yaml beside checkpoint: {beside_cfg}")
 
@@ -154,7 +154,7 @@ def validate_and_load_sim2real_checkpoint(
             expected_obs_dim=num_obs,
             expected_action_dim=num_actions,
         )
-    elif mpath.is_file() and recipe_override is None and cfg_source == beside_cfg:
+    elif mpath.is_file() and config_override is None and cfg_source == beside_cfg:
         meta = validate_sim2real_checkpoint_meta(
             ckpt,
             resolved_config_path=cfg_source,

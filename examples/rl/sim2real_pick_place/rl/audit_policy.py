@@ -35,13 +35,13 @@ from examples.rl.sim2real_pick_place.box_geometry import (
 )
 from examples.rl.sim2real_pick_place.gripper_spec import DEFAULT_GRIPPER, SUPPORTED_GRIPPERS, get_gripper_spec
 from examples.rl.sim2real_pick_place.rl.checkpoint import validate_and_load_sim2real_checkpoint
-from examples.rl.sim2real_pick_place.rl.env import DEFAULT_RECIPE_PATH, Sim2RealBoxPickPlaceEnv
+from examples.rl.sim2real_pick_place.rl.env import DEFAULT_TRAIN_CONFIG_PATH, Sim2RealBoxPickPlaceEnv
 
 
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", type=Path, required=True)
-    parser.add_argument("--recipe", type=Path, default=None)
+    parser.add_argument("--train-config", type=Path, default=None)
     parser.add_argument("--gripper", choices=SUPPORTED_GRIPPERS, default=None)
     parser.add_argument("--gripper-speed-percent", type=float, default=None)
     parser.add_argument("--gripper-force-percent", type=float, default=None)
@@ -308,8 +308,8 @@ def main() -> None:
     payload, cfg, _meta = validate_and_load_sim2real_checkpoint(
         ckpt_path,
         device="cpu",
-        recipe_override=args.recipe,
-        default_recipe_path=DEFAULT_RECIPE_PATH,
+        config_override=args.train_config,
+        default_config_path=DEFAULT_TRAIN_CONFIG_PATH,
         require_resolved_config=False,
         require_meta=not bool(args.allow_unverified_checkpoint),
         require_critic=False,

@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .env_setup import (
-    DEFAULT_RECIPE,
+    DEFAULT_TRAIN_CONFIG,
     REACH_BACKENDS,
     REACH_FRAMEWORKS,
     check_rsl_rl_installed,
@@ -34,7 +34,7 @@ from ufactory.simulation.compat import require_genesis_runtime
 from ufactory.training import (
     detect_checkpoint_framework,
     validate_and_load_rsl_checkpoint,
-    validate_checkpoint_artifacts,
+    validate_checkpoint,
 )
 
 from .config import (
@@ -66,7 +66,7 @@ def _build_sb3_policy(bundle: dict[str, Any], *, device: Any) -> Any:
         env=None,
         device=device,
         expected_task="reach",
-        expected_robot_key=bundle["artifact"]["robot_key"],
+        expected_robot_key=bundle["run_config"]["robot_key"],
         expected_env=bundle["expected_env"],
         expected_action_mode=REACH_ACTION_MODE,
         env_keys=REACH_ENV_CHECK_KEYS,
@@ -80,7 +80,7 @@ def _parse_args(argv: list[str] | None = None) -> tuple[argparse.ArgumentParser,
     parser = argparse.ArgumentParser(description="Evaluate one or more bare-arm UFACTORY reach checkpoints")
     parser.add_argument("--checkpoint", type=Path, nargs="+", required=True)
     parser.add_argument("--robot", default=None, choices=REACH_RL_ROBOTS)
-    parser.add_argument("--recipe", type=Path, default=DEFAULT_RECIPE)
+    parser.add_argument("--train-config", type=Path, default=DEFAULT_TRAIN_CONFIG)
     parser.add_argument("--robot-config", type=Path)
     parser.add_argument("-B", "--num-envs", type=int, default=32)
     parser.add_argument("--episodes", type=int, default=32)
@@ -103,7 +103,7 @@ def _parse_args(argv: list[str] | None = None) -> tuple[argparse.ArgumentParser,
         type=Path,
         nargs="+",
         default=None,
-        help="Save summary, every episode, and artifact hashes",
+        help="Save summary and every episode",
     )
     parser.add_argument(
         "--quiet-episodes", action="store_true", help="Only print the summary; JSON retains every episode"
@@ -159,7 +159,7 @@ def _load_checkpoint_bundles(args: argparse.Namespace, seeds: list[int]) -> tupl
             backend = resolve_reach_backend(args.backend, robot_config)
             expected_env, _reward, _robot = build_reach_task_configs(
                 robot,
-                recipe_path=args.recipe,
+                train_config_path=args.train_config,
                 robot_config_path=args.robot_config,
             )
         elif robot != base_robot:
@@ -172,7 +172,7 @@ def _load_checkpoint_bundles(args: argparse.Namespace, seeds: list[int]) -> tupl
             raise ValueError(f"--framework {args.framework} does not match checkpoint {checkpoint.name} ({framework})")
         if framework == "rsl_rl":
             check_rsl_rl_installed()
-            loaded, artifact, meta = validate_and_load_rsl_checkpoint(
+            loaded, run_config, meta = validate_and_load_rsl_checkpoint(
                 checkpoint,
                 config_path,
                 map_location="cpu",
@@ -186,7 +186,7 @@ def _load_checkpoint_bundles(args: argparse.Namespace, seeds: list[int]) -> tupl
         else:
             check_sb3_installed()
             loaded = None
-            artifact, meta = validate_checkpoint_artifacts(
+            run_config, meta = validate_checkpoint(
                 checkpoint,
                 config_path,
                 expected_task="reach",
@@ -197,10 +197,10 @@ def _load_checkpoint_bundles(args: argparse.Namespace, seeds: list[int]) -> tupl
                 env_keys=REACH_ENV_CHECK_KEYS,
                 task_validator=validate_reach_checkpoint,
             )
-        env_cfg = deepcopy(artifact["env"])
-        reward_cfg = deepcopy(artifact["reward"])
-        robot_cfg = deepcopy(artifact["robot"])
-        train_cfg = deepcopy(artifact["train"])
+        env_cfg = deepcopy(run_config["env"])
+        reward_cfg = deepcopy(run_config["reward"])
+        robot_cfg = deepcopy(run_config["robot"])
+        train_cfg = deepcopy(run_config["train"])
         env_cfg["num_envs"] = int(args.num_envs)
         robot_cfg["urdf_path"] = robot_urdf(
             robot_config.robot.key,
@@ -215,7 +215,7 @@ def _load_checkpoint_bundles(args: argparse.Namespace, seeds: list[int]) -> tupl
             "checkpoint": checkpoint,
             "framework": framework,
             "loaded": loaded,
-            "artifact": artifact,
+            "run_config": run_config,
             "meta": meta,
             "expected_env": expected_env,
             "env_cfg": env_cfg,

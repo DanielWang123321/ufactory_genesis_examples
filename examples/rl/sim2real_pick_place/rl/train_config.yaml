@@ -1,4 +1,4 @@
-# Force-Free Asymmetric PPO Sim2Real pick-and-place recipe (xArm6 + G2 + D435 -> packaging box).
+# Force-Free Asymmetric PPO Sim2Real pick-and-place training config (xArm6 + G2 + D435 -> packaging box).
 # Calibrated against Stage A 20/20 live acceptance baseline (20261222_141942/summary.json).
 format_version: 1
 

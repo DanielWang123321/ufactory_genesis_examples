@@ -24,7 +24,7 @@ from ufactory.training.env_setup import (
 )
 
 ROOT = Path(__file__).resolve().parents[3]
-DEFAULT_RECIPE = Path(__file__).with_name("recipe.yaml")
+DEFAULT_TRAIN_CONFIG = Path(__file__).with_name("train_config.yaml")
 OUTPUT_ROOT = ROOT / "outputs" / "rl" / "pick_place"
 CACHE_ROOT = ROOT / ".cache" / "rl" / "pick_place"
 PICK_PLACE_FRAMEWORKS: tuple[str, str] = SUPPORTED_FRAMEWORKS

@@ -31,35 +31,35 @@ def _run_cpu(args: list[str], *, timeout: int = 300) -> subprocess.CompletedProc
 
 
 def _write_smoke_configs(tmp_path: Path, *, sb3_override: dict | None = None, name: str = "smoke") -> tuple[Path, Path]:
-    base_recipe = yaml.safe_load(
-        (PROJECT_ROOT / "examples" / "rl" / "reach" / "recipe.yaml").read_text(encoding="utf-8")
+    base_train_cfg = yaml.safe_load(
+        (PROJECT_ROOT / "examples" / "rl" / "reach" / "train_config.yaml").read_text(encoding="utf-8")
     )
-    recipe = yaml.safe_load(yaml.safe_dump(base_recipe, sort_keys=False))
-    recipe["train"]["num_steps_per_env"] = 4
-    recipe["train"]["save_interval"] = 1
-    recipe["train"]["algorithm"]["num_learning_epochs"] = 1
-    recipe["train"]["algorithm"]["num_mini_batches"] = 1
-    recipe["train"]["actor"]["hidden_dims"] = [32, 32]
-    recipe["train"]["critic"]["hidden_dims"] = [32, 32]
+    train_cfg = yaml.safe_load(yaml.safe_dump(base_train_cfg, sort_keys=False))
+    train_cfg["train"]["num_steps_per_env"] = 4
+    train_cfg["train"]["save_interval"] = 1
+    train_cfg["train"]["algorithm"]["num_learning_epochs"] = 1
+    train_cfg["train"]["algorithm"]["num_mini_batches"] = 1
+    train_cfg["train"]["actor"]["hidden_dims"] = [32, 32]
+    train_cfg["train"]["critic"]["hidden_dims"] = [32, 32]
     if sb3_override is not None:
-        recipe["train"]["sb3"] = sb3_override
-    recipe_path = tmp_path / f"{name}_recipe.yaml"
-    recipe_path.write_text(yaml.safe_dump(recipe, sort_keys=False), encoding="utf-8")
+        train_cfg["train"]["sb3"] = sb3_override
+    train_cfg_path = tmp_path / f"{name}_train_config.yaml"
+    train_cfg_path.write_text(yaml.safe_dump(train_cfg, sort_keys=False), encoding="utf-8")
 
     runtime_path = tmp_path / f"{name}_runtime.yaml"
     runtime_path.write_text(
         yaml.safe_dump({"format_version": 1, "task": {"parameters": {"episode_length_s": 0.16}}}, sort_keys=False),
         encoding="utf-8",
     )
-    return recipe_path, runtime_path
+    return train_cfg_path, runtime_path
 
 
 def test_reach_cpu_train_resume_evaluate_and_gpu_fallback_rejection(tmp_path: Path) -> None:
     pytest.importorskip("genesis")
     pytest.importorskip("rsl_rl")
 
-    recipe_path, runtime_path = _write_smoke_configs(tmp_path, name="rsl")
-    common = ["--recipe", str(recipe_path), "--robot-config", str(runtime_path), "-B", "2"]
+    train_cfg_path, runtime_path = _write_smoke_configs(tmp_path, name="rsl")
+    common = ["--train-config", str(train_cfg_path), "--robot-config", str(runtime_path), "-B", "2"]
 
     train_dir = tmp_path / "train"
     train_res = _run_cpu(
@@ -87,7 +87,7 @@ def test_reach_cpu_train_resume_evaluate_and_gpu_fallback_rejection(tmp_path: Pa
     assert status["stop_reason"] == "completed_iterations"
     assert (train_dir / "model_1.pt").is_file()
     assert (train_dir / "model_1.checkpoint_meta.json").is_file()
-    assert (train_dir / "artifacts.yaml").is_file()
+    assert (train_dir / "checkpoint_index.yaml").is_file()
     saved_config = yaml.safe_load((train_dir / "config.yaml").read_text(encoding="utf-8"))
     assert "backend" not in saved_config["env"]
 
@@ -161,8 +161,8 @@ def test_reach_sb3_cpu_train_resume_evaluate(tmp_path: Path) -> None:
     pytest.importorskip("genesis")
     pytest.importorskip("stable_baselines3")
 
-    recipe_path, runtime_path = _write_smoke_configs(tmp_path, name="sb3_ppo")
-    common = ["--recipe", str(recipe_path), "--robot-config", str(runtime_path), "-B", "2"]
+    train_cfg_path, runtime_path = _write_smoke_configs(tmp_path, name="sb3_ppo")
+    common = ["--train-config", str(train_cfg_path), "--robot-config", str(runtime_path), "-B", "2"]
 
     train_dir = tmp_path / "sb3_train"
     train_res = _run_cpu(
@@ -193,7 +193,7 @@ def test_reach_sb3_cpu_train_resume_evaluate(tmp_path: Path) -> None:
     assert (train_dir / "model_1.vec_normalize.json").is_file()
     assert (train_dir / "model_1.checkpoint_meta.json").is_file()
     assert (train_dir / "training_metrics.jsonl").is_file()
-    assert (train_dir / "artifacts.yaml").is_file()
+    assert (train_dir / "checkpoint_index.yaml").is_file()
 
     resume_dir = tmp_path / "sb3_resume"
     resume_res = _run_cpu(
@@ -249,7 +249,7 @@ def test_reach_sb3_sac_cpu_train_resume_evaluate(tmp_path: Path) -> None:
     pytest.importorskip("genesis")
     pytest.importorskip("stable_baselines3")
 
-    sac_recipe_path, runtime_path = _write_smoke_configs(
+    sac_train_cfg_path, runtime_path = _write_smoke_configs(
         tmp_path,
         name="sb3_sac",
         sb3_override={
@@ -257,8 +257,8 @@ def test_reach_sb3_sac_cpu_train_resume_evaluate(tmp_path: Path) -> None:
             "sac": {"buffer_size": 128, "learning_starts": 4, "batch_size": 4},
         },
     )
-    td3_recipe_path, _ = _write_smoke_configs(tmp_path, name="sb3_td3", sb3_override={"algorithm": "TD3"})
-    common = ["--recipe", str(sac_recipe_path), "--robot-config", str(runtime_path), "-B", "2"]
+    td3_train_cfg_path, _ = _write_smoke_configs(tmp_path, name="sb3_td3", sb3_override={"algorithm": "TD3"})
+    common = ["--train-config", str(sac_train_cfg_path), "--robot-config", str(runtime_path), "-B", "2"]
 
     td3_res = _run_cpu(
         [
@@ -268,8 +268,8 @@ def test_reach_sb3_sac_cpu_train_resume_evaluate(tmp_path: Path) -> None:
             "xarm6",
             "--framework",
             "sb3",
-            "--recipe",
-            str(td3_recipe_path),
+            "--train-config",
+            str(td3_train_cfg_path),
             "--robot-config",
             str(runtime_path),
             "--backend",
@@ -341,7 +341,7 @@ def test_reach_sb3_sac_cpu_train_resume_evaluate(tmp_path: Path) -> None:
     for ppo_key in ("gae_lambda", "clip_range", "vf_coef"):
         assert ppo_key not in archive_data
 
-    # Mismatched recipe on --resume must fail before initializing Genesis.
+    # Mismatched train config on --resume must fail before initializing Genesis.
     mismatch_resume = _run_cpu(
         [
             "-m",

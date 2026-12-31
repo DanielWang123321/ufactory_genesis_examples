@@ -1231,16 +1231,16 @@ def test_fixed_quota_collection_and_aligned_audit_snapshot() -> None:
         assert np.allclose(tr["g2_cmd_m"], 0.028)
 
 
-def test_sim2real_checkpoint_recipe_override_binds_config_file(tmp_path: Path) -> None:
+def test_sim2real_checkpoint_config_override_binds_config_file(tmp_path: Path) -> None:
     from examples.rl.sim2real_pick_place.rl.checkpoint import validate_and_load_sim2real_checkpoint
 
     ckpt_path = _make_verified_dummy_checkpoint(tmp_path)
-    alt_cfg = tmp_path / "alt_recipe.yaml"
+    alt_cfg = tmp_path / "alt_train_config.yaml"
     alt_cfg.write_text(
         (tmp_path / "resolved_config.yaml").read_text(encoding="utf-8") + "\n# modified\n", encoding="utf-8"
     )
     with pytest.raises(ValueError, match="config_file"):
-        validate_and_load_sim2real_checkpoint(ckpt_path, recipe_override=alt_cfg, require_meta=True)
+        validate_and_load_sim2real_checkpoint(ckpt_path, config_override=alt_cfg, require_meta=True)
 
 
 def test_rl_runner_grasp_and_release_evidence_reject_stall_and_outside_open(tmp_path: Path, monkeypatch) -> None:
@@ -2402,14 +2402,14 @@ def test_p2_5_select_audit_subset_covers_fast_and_slow_episodes() -> None:
     assert len(select_audit_subset(trajs, 64)) == 32
 
 
-def test_p2_6_spawn_zone_aligned_across_box_geometry_perception_and_recipe() -> None:
+def test_p2_6_spawn_zone_aligned_across_box_geometry_perception_and_train_config() -> None:
     import yaml
 
     from examples.rl.sim2real_pick_place.box_geometry import SPAWN_X_RANGE_M, SPAWN_Y_RANGE_M
     from examples.rl.sim2real_pick_place.perception import CubePerceptionConfig
 
-    recipe = yaml.safe_load((ROOT / "rl/recipe.yaml").read_text(encoding="utf-8"))
-    env_cfg = recipe["environment"]
+    train_cfg = yaml.safe_load((ROOT / "rl/train_config.yaml").read_text(encoding="utf-8"))
+    env_cfg = train_cfg["environment"]
     assert SPAWN_X_RANGE_M == tuple(float(v) for v in env_cfg["spawn_x_range_m"])
     assert SPAWN_Y_RANGE_M == tuple(float(v) for v in env_cfg["spawn_y_range_m"])
     p_cfg = CubePerceptionConfig()

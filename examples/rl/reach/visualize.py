@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from .env_setup import (
-    DEFAULT_RECIPE,
+    DEFAULT_TRAIN_CONFIG,
     REACH_BACKENDS,
     REACH_FRAMEWORKS,
     check_rsl_rl_installed,
@@ -43,7 +43,7 @@ from ufactory.simulation.compat import require_genesis_runtime
 from ufactory.training import (
     detect_checkpoint_framework,
     validate_and_load_rsl_checkpoint,
-    validate_checkpoint_artifacts,
+    validate_checkpoint,
 )
 from ufactory.visualization.glb import glb_pbr_surfaces, glb_view_surface
 
@@ -64,7 +64,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Real-time viewer for the 5 mm reach policy")
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--robot", default=None, choices=REACH_RL_ROBOTS)
-    parser.add_argument("--recipe", type=Path, default=DEFAULT_RECIPE)
+    parser.add_argument("--train-config", type=Path, default=DEFAULT_TRAIN_CONFIG)
     parser.add_argument("--robot-config", type=Path)
     parser.add_argument("-b", "--num-envs", type=int, default=1, help="parallel environments shown in the viewer")
     parser.add_argument("--seed", type=int, default=17002)
@@ -97,10 +97,10 @@ def main() -> None:
     robot_config = load_robot_config(robot, task="reach", config_path=args.robot_config)
     backend = resolve_reach_backend(args.backend, robot_config)
     expected_env, _reward, robot_cfg = build_reach_task_configs(
-        robot, recipe_path=args.recipe, robot_config_path=args.robot_config
+        robot, train_config_path=args.train_config, robot_config_path=args.robot_config
     )
     if framework == "rsl_rl":
-        _loaded, artifact, _meta = validate_and_load_rsl_checkpoint(
+        _loaded, run_config, _meta = validate_and_load_rsl_checkpoint(
             checkpoint,
             config_path,
             map_location="cpu",
@@ -113,7 +113,7 @@ def main() -> None:
         )
     else:
         _loaded = None
-        artifact, _meta = validate_checkpoint_artifacts(
+        run_config, _meta = validate_checkpoint(
             checkpoint,
             config_path,
             expected_task="reach",
@@ -124,7 +124,7 @@ def main() -> None:
             env_keys=REACH_ENV_CHECK_KEYS,
             task_validator=validate_reach_checkpoint,
         )
-    env_cfg = dict(artifact["env"])
+    env_cfg = dict(run_config["env"])
     env_cfg["num_envs"] = args.num_envs
     robot_cfg["urdf_path"] = robot_visual_glb_urdf(robot_config.robot.key, ft_sensor=robot_config.robot.ft_sensor)
 
@@ -145,12 +145,12 @@ def main() -> None:
             require_backend(gs, backend)
             env = RealtimeReachEnv(
                 env_cfg=env_cfg,
-                reward_cfg=dict(artifact["reward"]),
+                reward_cfg=dict(run_config["reward"]),
                 robot_cfg=robot_cfg,
                 robot_surface=glb_view_surface(),
             )
             if framework == "rsl_rl":
-                train_cfg = copy.deepcopy(artifact["train"])
+                train_cfg = copy.deepcopy(run_config["train"])
                 train_cfg["runner"]["max_iterations"] = 0
                 train_cfg["runner"]["resume"] = False
                 if OnPolicyRunner is not None:

@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from .env_setup import (
-    DEFAULT_RECIPE,
+    DEFAULT_TRAIN_CONFIG,
     OUTPUT_ROOT,
     REACH_BACKENDS,
     REACH_FRAMEWORKS,
@@ -32,13 +32,13 @@ from ufactory.training import (
     build_sb3_train_config,
     build_train_config,
     detect_checkpoint_framework,
-    load_training_config,
-    load_training_recipe,
+    load_run_config,
+    load_train_config,
     validate_and_load_rsl_checkpoint,
-    validate_checkpoint_artifacts,
+    validate_checkpoint,
     write_checkpoint_index,
+    write_run_config,
     write_run_metadata,
-    write_training_config,
 )
 from ufactory.training.env_setup import prepare_log_dir
 
@@ -64,7 +64,7 @@ def _checkpoint_iteration(path: Path) -> int:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Train the bare-arm UFACTORY reach task")
     parser.add_argument("--robot", default=None, choices=REACH_RL_ROBOTS)
-    parser.add_argument("--recipe", type=Path, default=DEFAULT_RECIPE)
+    parser.add_argument("--train-config", type=Path, default=DEFAULT_TRAIN_CONFIG)
     parser.add_argument("--robot-config", type=Path)
     parser.add_argument("-e", "--exp-name", default=None)
     parser.add_argument("--log-dir", type=Path)
@@ -114,27 +114,27 @@ def main() -> None:
         None if resume_path is None else resume_path.parent / "config.yaml",
     )
 
-    recipe = load_training_recipe(args.recipe)
-    num_envs = int(args.num_envs if args.num_envs is not None else recipe["environment"]["num_envs"])
+    raw_train_cfg = load_train_config(args.train_config)
+    num_envs = int(args.num_envs if args.num_envs is not None else raw_train_cfg["environment"]["num_envs"])
     max_iterations = int(
-        args.max_iterations if args.max_iterations is not None else recipe["train"]["runner"]["max_iterations"]
+        args.max_iterations if args.max_iterations is not None else raw_train_cfg["train"]["runner"]["max_iterations"]
     )
     robot_config = load_robot_config(robot, task="reach", config_path=args.robot_config)
     backend = resolve_reach_backend(args.backend, robot_config)
     exp_name = args.exp_name or f"{robot_config.robot.robot_name}-reach"
     env_cfg, reward_cfg, robot_cfg = build_reach_task_configs(
         robot,
-        recipe_path=args.recipe,
+        train_config_path=args.train_config,
         robot_config_path=args.robot_config,
     )
     env_cfg["num_envs"] = num_envs
-    performance_mode = bool(recipe["environment"].get("genesis_performance_mode", False))
-    randomize_initial_episode_length = bool(recipe["environment"].get("randomize_initial_episode_length", False))
+    performance_mode = bool(raw_train_cfg["environment"].get("genesis_performance_mode", False))
+    randomize_initial_episode_length = bool(raw_train_cfg["environment"].get("randomize_initial_episode_length", False))
     env_cfg["genesis_performance_mode"] = performance_mode
     env_cfg["randomize_initial_episode_length"] = randomize_initial_episode_length
     if framework == "rsl_rl":
         train_cfg = build_train_config(
-            args.recipe,
+            args.train_config,
             experiment_name=exp_name,
             max_iterations=max_iterations,
         )
@@ -144,7 +144,7 @@ def main() -> None:
         train_cfg["runner"]["resume_path"] = None if resume_path is None else str(resume_path)
     else:
         train_cfg = build_sb3_train_config(
-            args.recipe,
+            args.train_config,
             experiment_name=exp_name,
             max_iterations=max_iterations,
             num_envs=num_envs,
@@ -169,7 +169,7 @@ def main() -> None:
                 task_validator=validate_reach_checkpoint,
             )
         else:
-            resume_config, resume_meta = validate_checkpoint_artifacts(
+            resume_config, resume_meta = validate_checkpoint(
                 args.resume,
                 args.resume.parent / "config.yaml",
                 expected_task="reach",
@@ -184,7 +184,7 @@ def main() -> None:
             if resume_algo != str(train_cfg["algorithm"]).strip().upper():
                 parser.error(
                     f"--resume checkpoint algorithm {resume_algo!r} does not match configured SB3 algorithm "
-                    f"{train_cfg['algorithm']!r}; pass the matching --recipe"
+                    f"{train_cfg['algorithm']!r}; pass the matching --train-config"
                 )
             if (resume_meta.vec_normalize_file is not None) != bool(train_cfg["vec_normalize"].get("norm_obs", False)):
                 parser.error(
@@ -196,7 +196,7 @@ def main() -> None:
 
     log_dir = args.log_dir or OUTPUT_ROOT / exp_name
     prepare_log_dir(log_dir, overwrite=args.overwrite)
-    write_training_config(
+    write_run_config(
         log_dir / "config.yaml",
         task="reach",
         robot_key=robot_config.robot.key,
@@ -205,16 +205,16 @@ def main() -> None:
         robot=robot_cfg,
         train=train_cfg,
     )
-    artifact = load_training_config(log_dir / "config.yaml")
+    run_config = load_run_config(log_dir / "config.yaml")
     asset_locator = discover_asset_locator()
     metadata_sources = list(
         dict.fromkeys(
-            path.resolve() for path in [args.recipe, *resolve_robot_config_sources(robot_config, asset_locator)]
+            path.resolve() for path in [args.train_config, *resolve_robot_config_sources(robot_config, asset_locator)]
         )
     )
     write_run_metadata(
         log_dir / "run_metadata.json",
-        training_config=artifact,
+        training_config=run_config,
         source_paths=metadata_sources,
     )
 
@@ -245,17 +245,17 @@ def main() -> None:
         try:
             if framework == "rsl_rl":
                 from ufactory.training.rsl_rl import RslRlVecEnvWrapper
-                from ufactory.training.runner import ArtifactOnPolicyRunner
+                from ufactory.training.runner import CheckpointOnPolicyRunner
 
                 rsl_env = RslRlVecEnvWrapper(env)
-                runner = ArtifactOnPolicyRunner(
+                runner = CheckpointOnPolicyRunner(
                     rsl_env,
                     train_cfg,
                     log_dir=str(log_dir),
                     device=gs.device,
                     action_mode=ACTION_MODE,
                 )
-                runner.checkpoint_training_config = artifact
+                runner.checkpoint_training_config = run_config
                 runner.checkpoint_env = env
                 if resume_state is not None:
                     print(f"Resuming full training state from {args.resume}")
@@ -270,7 +270,7 @@ def main() -> None:
             else:
                 from stable_baselines3.common.vec_env import VecNormalize
                 from ufactory.training.sb3 import (
-                    ArtifactCheckpointCallback,
+                    Sb3CheckpointCallback,
                     Sb3VecEnvWrapper,
                     apply_vec_normalize_stats,
                     build_sb3_model,
@@ -326,9 +326,9 @@ def main() -> None:
                     )
                     start_iteration = 0
 
-                callback = ArtifactCheckpointCallback(
+                callback = Sb3CheckpointCallback(
                     log_dir=log_dir,
-                    training_config=artifact,
+                    training_config=run_config,
                     action_mode=ACTION_MODE,
                     save_interval=int(train_cfg["save_interval"]),
                     start_iteration=start_iteration,
@@ -347,7 +347,7 @@ def main() -> None:
                 save_sb3_checkpoint(
                     model,
                     log_dir / f"model_{last_iteration}.zip",
-                    training_config=artifact,
+                    training_config=run_config,
                     action_mode=ACTION_MODE,
                     vec_normalize=vec_norm,
                     algorithm=str(train_cfg["algorithm"]),
@@ -365,11 +365,11 @@ def main() -> None:
         gs.destroy()
     ckpt_pattern = "model_*.zip" if framework == "sb3" else "model_*.pt"
     write_checkpoint_index(
-        log_dir / "artifacts.yaml",
-        training_config=artifact,
+        log_dir / "checkpoint_index.yaml",
+        training_config=run_config,
         checkpoints=sorted(log_dir.glob(ckpt_pattern), key=_checkpoint_iteration),
     )
-    print(f"Training artifacts written to {log_dir}")
+    print(f"Training outputs written to {log_dir}")
 
 
 if __name__ == "__main__":

@@ -347,15 +347,15 @@ def test_resume_environment_count_is_checked_before_creating_output(tmp_path, mo
 
 
 def test_resolve_reach_robot_prefers_cli_then_config_yaml_then_default(tmp_path):
-    from ufactory.training import write_training_config
+    from ufactory.training import write_run_config
 
     from examples.rl.reach.config import build_reach_task_configs
-    from examples.rl.reach.env_setup import DEFAULT_RECIPE, resolve_reach_robot
+    from examples.rl.reach.env_setup import DEFAULT_TRAIN_CONFIG, resolve_reach_robot
 
     config_path = tmp_path / "config.yaml"
     assert resolve_reach_robot(None, config_path) == "xarm6"
-    env_cfg, reward_cfg, robot_cfg = build_reach_task_configs("xarm5", recipe_path=DEFAULT_RECIPE)
-    write_training_config(
+    env_cfg, reward_cfg, robot_cfg = build_reach_task_configs("xarm5", train_config_path=DEFAULT_TRAIN_CONFIG)
+    write_run_config(
         config_path,
         task="reach",
         robot_key="xarm5_1305",
@@ -557,17 +557,17 @@ def test_realtime_clock_delays_deadline_after_overrun(monkeypatch):
 
 def _write_dummy_reach_checkpoint(directory: Path) -> Path:
     from ufactory.training import (
-        load_training_config,
+        load_run_config,
         write_checkpoint_meta,
-        write_training_config,
+        write_run_config,
     )
 
     from examples.rl.reach.config import build_reach_task_configs
-    from examples.rl.reach.env_setup import DEFAULT_RECIPE
+    from examples.rl.reach.env_setup import DEFAULT_TRAIN_CONFIG
 
-    env_cfg, reward_cfg, robot_cfg = build_reach_task_configs("xarm6", recipe_path=DEFAULT_RECIPE)
+    env_cfg, reward_cfg, robot_cfg = build_reach_task_configs("xarm6", train_config_path=DEFAULT_TRAIN_CONFIG)
     config_path = directory / "config.yaml"
-    write_training_config(
+    write_run_config(
         config_path,
         task="reach",
         robot_key="xarm6_1305",
@@ -580,7 +580,7 @@ def _write_dummy_reach_checkpoint(directory: Path) -> Path:
     torch.save({"actor_state_dict": {}, "critic_state_dict": {}, "iter": 0}, checkpoint)
     write_checkpoint_meta(
         checkpoint,
-        training_config=load_training_config(config_path),
+        training_config=load_run_config(config_path),
         action_mode="normalized_joint_position_delta",
     )
     return checkpoint
@@ -666,7 +666,7 @@ def test_evaluate_rejects_mismatched_summary_json_count_before_gs_init(tmp_path,
 
 def test_evaluate_batches_multiple_checkpoints_and_seeds_on_single_env(tmp_path, monkeypatch):
     pytest.importorskip("rsl_rl")
-    from ufactory.training import load_training_config, write_checkpoint_meta
+    from ufactory.training import load_run_config, write_checkpoint_meta
 
     from examples.rl.reach import evaluate
 
@@ -677,7 +677,7 @@ def test_evaluate_batches_multiple_checkpoints_and_seeds_on_single_env(tmp_path,
     torch.save({"actor_state_dict": {"weight": 1}, "critic_state_dict": {}, "iter": 25}, ckpt_b)
     write_checkpoint_meta(
         ckpt_b,
-        training_config=load_training_config(ckpt_dir / "config.yaml"),
+        training_config=load_run_config(ckpt_dir / "config.yaml"),
         action_mode="normalized_joint_position_delta",
     )
 

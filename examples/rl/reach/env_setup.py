@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from ufactory.training.artifacts import ArtifactError, load_training_config
+from ufactory.training.checkpoint import CheckpointError, load_run_config
 from ufactory.training.env_protocol import SUPPORTED_FRAMEWORKS
 from ufactory.training.env_setup import (
     check_rsl_rl_installed as require_training_runtime,
@@ -25,7 +25,7 @@ from ufactory.training.env_setup import (
 )
 
 ROOT = Path(__file__).resolve().parents[3]
-DEFAULT_RECIPE = Path(__file__).with_name("recipe.yaml")
+DEFAULT_TRAIN_CONFIG = Path(__file__).with_name("train_config.yaml")
 OUTPUT_ROOT = ROOT / "outputs" / "rl" / "reach"
 CACHE_ROOT = ROOT / ".cache" / "rl" / "reach"
 REACH_BACKENDS: tuple[str, ...] = ("cpu", "gpu", "cuda", "amdgpu", "metal")
@@ -62,8 +62,8 @@ def resolve_reach_robot(robot: str | None, config_path: Path | None = None) -> s
         return robot
     if config_path is not None and config_path.is_file():
         try:
-            return str(load_training_config(config_path)["robot_key"])
-        except ArtifactError:
+            return str(load_run_config(config_path)["robot_key"])
+        except CheckpointError:
             pass
     return "xarm6"
 

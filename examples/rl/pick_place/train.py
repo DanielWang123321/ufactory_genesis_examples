@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .env_setup import (
-    DEFAULT_RECIPE,
+    DEFAULT_TRAIN_CONFIG,
     OUTPUT_ROOT,
     PICK_PLACE_FRAMEWORKS,
     check_rsl_rl_installed,
@@ -31,13 +31,13 @@ from ufactory.training import (
     build_sb3_train_config,
     build_train_config,
     detect_checkpoint_framework,
-    load_training_config,
-    load_training_recipe,
+    load_run_config,
+    load_train_config,
     validate_and_load_rsl_checkpoint,
-    validate_checkpoint_artifacts,
+    validate_checkpoint,
     write_checkpoint_index,
+    write_run_config,
     write_run_metadata,
-    write_training_config,
 )
 from ufactory.training.env_setup import prepare_log_dir
 
@@ -114,10 +114,10 @@ def _recent_training_stable(log_dir: Path, window: int = 15) -> bool:
 
 def _run_metadata_sources(
     *,
-    recipe_path: Path,
+    train_config_path: Path,
     robot_config: Any,
 ) -> list[Path]:
-    sources = [recipe_path.resolve()]
+    sources = [train_config_path.resolve()]
     sources.extend(resolve_robot_config_sources(robot_config, discover_asset_locator()))
     return list(dict.fromkeys(p.resolve() for p in sources))
 
@@ -125,7 +125,7 @@ def _run_metadata_sources(
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--robot", default="xarm6", choices=PICK_PLACE_RL_ROBOTS)
-    parser.add_argument("--recipe", type=Path, default=DEFAULT_RECIPE)
+    parser.add_argument("--train-config", type=Path, default=DEFAULT_TRAIN_CONFIG)
     parser.add_argument("--robot-config", type=Path)
     parser.add_argument("-e", "--exp-name", default="pick_place_e2e_s1")
     parser.add_argument("--log-dir", type=Path)
@@ -185,28 +185,28 @@ def main() -> None:
         torch.backends.cuda.matmul.allow_tf32 = True
         torch.backends.cudnn.allow_tf32 = True
 
-    recipe = load_training_recipe(args.recipe)
+    raw_train_cfg = load_train_config(args.train_config)
     early_stop_evaluations = int(
         args.early_stop_evaluations
         if args.early_stop_evaluations is not None
-        else recipe["train"]["runner"].get("early_stop_evaluations", 2)
+        else raw_train_cfg["train"]["runner"].get("early_stop_evaluations", 2)
     )
-    num_envs = int(args.num_envs if args.num_envs is not None else recipe["environment"]["num_envs"])
+    num_envs = int(args.num_envs if args.num_envs is not None else raw_train_cfg["environment"]["num_envs"])
     max_iterations = int(
-        args.max_iterations if args.max_iterations is not None else recipe["train"]["runner"]["max_iterations"]
+        args.max_iterations if args.max_iterations is not None else raw_train_cfg["train"]["runner"]["max_iterations"]
     )
     robot_config = load_pick_place_rl_robot_config(args.robot, config_path=args.robot_config)
     env_cfg, reward_cfg, robot_cfg = build_pick_place_task_configs(
         args.robot,
-        recipe_path=args.recipe,
+        train_config_path=args.train_config,
         robot_config_path=args.robot_config,
     )
     env_cfg["num_envs"] = num_envs
-    performance_mode = bool(recipe["environment"].get("genesis_performance_mode", False))
+    performance_mode = bool(raw_train_cfg["environment"].get("genesis_performance_mode", False))
     env_cfg["genesis_performance_mode"] = performance_mode
     if framework == "rsl_rl":
         train_cfg = build_train_config(
-            args.recipe,
+            args.train_config,
             experiment_name=args.exp_name,
             max_iterations=max_iterations,
         )
@@ -217,7 +217,7 @@ def main() -> None:
         train_cfg["runner"]["resume_path"] = None if resume_path is None else str(resume_path)
     else:
         train_cfg = build_sb3_train_config(
-            args.recipe,
+            args.train_config,
             experiment_name=args.exp_name,
             max_iterations=max_iterations,
             num_envs=num_envs,
@@ -242,7 +242,7 @@ def main() -> None:
                 task_validator=validate_pick_place_checkpoint,
             )
         else:
-            resume_config, resume_meta = validate_checkpoint_artifacts(
+            resume_config, resume_meta = validate_checkpoint(
                 args.resume,
                 args.resume.parent / "config.yaml",
                 expected_task="pick_place",
@@ -256,7 +256,7 @@ def main() -> None:
             if resume_algo != str(train_cfg["algorithm"]).strip().upper():
                 parser.error(
                     f"--resume checkpoint algorithm {resume_algo!r} does not match configured SB3 algorithm "
-                    f"{train_cfg['algorithm']!r}; pass the matching --recipe"
+                    f"{train_cfg['algorithm']!r}; pass the matching --train-config"
                 )
             if (resume_meta.vec_normalize_file is not None) != bool(train_cfg["vec_normalize"].get("norm_obs", False)):
                 parser.error(
@@ -268,7 +268,7 @@ def main() -> None:
     log_dir = args.log_dir or (OUTPUT_ROOT / args.exp_name)
     prepare_log_dir(log_dir, overwrite=args.overwrite)
 
-    write_training_config(
+    write_run_config(
         log_dir / "config.yaml",
         task="pick_place",
         robot_key=robot_config.robot.key,
@@ -277,12 +277,12 @@ def main() -> None:
         robot=robot_cfg,
         train=train_cfg,
     )
-    training_config = load_training_config(log_dir / "config.yaml")
+    training_config = load_run_config(log_dir / "config.yaml")
     write_run_metadata(
         log_dir / "run_metadata.json",
         training_config=training_config,
         source_paths=_run_metadata_sources(
-            recipe_path=args.recipe,
+            train_config_path=args.train_config,
             robot_config=robot_config,
         ),
     )
@@ -310,12 +310,12 @@ def main() -> None:
 
         if framework == "rsl_rl":
             from ufactory.training.rsl_rl import RslRlVecEnvWrapper, rsl_rl_inference_policy
-            from ufactory.training.runner import ArtifactOnPolicyRunner
+            from ufactory.training.runner import CheckpointOnPolicyRunner
 
             runner_cfg = deepcopy(train_cfg)
             runner_cfg["runner"]["resume"] = False
             runner_cfg["runner"]["resume_path"] = None
-            runner = ArtifactOnPolicyRunner(
+            runner = CheckpointOnPolicyRunner(
                 RslRlVecEnvWrapper(env),
                 runner_cfg,
                 log_dir=str(log_dir),
@@ -347,7 +347,7 @@ def main() -> None:
             import numpy as np
             from stable_baselines3.common.vec_env import VecNormalize
             from ufactory.training.sb3 import (
-                ArtifactCheckpointCallback,
+                Sb3CheckpointCallback,
                 Sb3VecEnvWrapper,
                 apply_vec_normalize_stats,
                 build_sb3_model,
@@ -399,7 +399,7 @@ def main() -> None:
                 )
                 start_iteration = 0
 
-            callback = ArtifactCheckpointCallback(
+            callback = Sb3CheckpointCallback(
                 log_dir=log_dir,
                 training_config=training_config,
                 action_mode=ACTION_MODE,
@@ -527,7 +527,7 @@ def main() -> None:
             best_ckpt = log_dir / "model_best.zip"
         selected = best_ckpt if best_ckpt.is_file() else final_ckpt
         write_checkpoint_index(
-            log_dir / "artifacts.yaml",
+            log_dir / "checkpoint_index.yaml",
             training_config=training_config,
             checkpoints=checkpoints,
             selected_checkpoint=selected,

@@ -23,12 +23,12 @@ from ufactory.training.rsl_rl import RslRlVecEnvWrapper
 
 from examples.rl.sim2real_pick_place.gripper_spec import DEFAULT_GRIPPER, SUPPORTED_GRIPPERS
 from examples.rl.sim2real_pick_place.rl.checkpoint import write_sim2real_checkpoint_meta
-from examples.rl.sim2real_pick_place.rl.env import DEFAULT_RECIPE_PATH, Sim2RealBoxPickPlaceEnv
+from examples.rl.sim2real_pick_place.rl.env import DEFAULT_TRAIN_CONFIG_PATH, Sim2RealBoxPickPlaceEnv
 
 
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--recipe", type=Path, default=DEFAULT_RECIPE_PATH)
+    parser.add_argument("--train-config", type=Path, default=DEFAULT_TRAIN_CONFIG_PATH)
     parser.add_argument("--gripper", choices=SUPPORTED_GRIPPERS, default=None)
     parser.add_argument("--gripper-speed-percent", type=float, default=None)
     parser.add_argument("--gripper-force-percent", type=float, default=None)
@@ -44,10 +44,10 @@ def _parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = _parse_args()
-    recipe = yaml.safe_load(args.recipe.read_text(encoding="utf-8"))
-    env_cfg = dict(recipe["environment"])
-    reward_cfg = dict(recipe["reward"])
-    train_cfg = deepcopy(recipe["train"])
+    raw_cfg = yaml.safe_load(args.train_config.read_text(encoding="utf-8"))
+    env_cfg = dict(raw_cfg["environment"])
+    reward_cfg = dict(raw_cfg["reward"])
+    train_cfg = deepcopy(raw_cfg["train"])
 
     num_envs = int(args.num_envs if args.num_envs is not None else env_cfg["num_envs"])
     max_iterations = int(
@@ -75,7 +75,7 @@ def main() -> None:
     t_start = time.monotonic()
     env = Sim2RealBoxPickPlaceEnv(
         num_envs=num_envs,
-        recipe_path=args.recipe,
+        train_config_path=args.train_config,
         env_cfg=env_cfg,
         reward_cfg=reward_cfg,
         gripper=resolved_gripper,

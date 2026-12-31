@@ -2,7 +2,7 @@
 
 Follow the examples in increasing order of difficulty. Run commands as modules from the repository root.
 
-Policy weights are not committed to Git. Pretrained Reach and Pick & Place checkpoints are hosted on Hugging Face ([`UFACTORY-Developer/ufactory_genesis_rl`](https://huggingface.co/UFACTORY-Developer/ufactory_genesis_rl)). Training artifacts are saved under `outputs/rl/` (ignored by Git).
+Policy weights are not committed to Git. Pretrained Reach and Pick & Place checkpoints are hosted on Hugging Face ([`UFACTORY-Developer/ufactory_genesis_rl`](https://huggingface.co/UFACTORY-Developer/ufactory_genesis_rl)). Training outputs are saved under `outputs/rl/` (ignored by Git).
 
 Core environments implement the framework-agnostic `ufactory.training.BatchedEnvProtocol` (where `step()` returns the 5-tuple `(obs, rewards, terminated, truncated, extras)` with `torch.Tensor` values for the first four items — no `TensorDict` — and a `dict` for the fifth item `extras`) and support both **RSL-RL** (`--framework rsl_rl`, default) and **Stable-Baselines3** (`--framework sb3`) via thin `RslRlVecEnvWrapper` / `Sb3VecEnvWrapper` adapters.
 

@@ -69,7 +69,7 @@ from examples.rl.sim2real_pick_place.gripper_spec import DEFAULT_GRIPPER, get_gr
 NUM_POLICY_OBS = 33
 NUM_CRITIC_OBS = 52
 NUM_ACTIONS = 4
-DEFAULT_RECIPE_PATH = Path(__file__).with_name("recipe.yaml")
+DEFAULT_TRAIN_CONFIG_PATH = Path(__file__).with_name("train_config.yaml")
 
 
 def _wrap180_torch(deg: torch.Tensor) -> torch.Tensor:
@@ -90,7 +90,7 @@ class Sim2RealBoxPickPlaceEnv:
         self,
         *,
         num_envs: int | None = None,
-        recipe_path: str | Path = DEFAULT_RECIPE_PATH,
+        train_config_path: str | Path = DEFAULT_TRAIN_CONFIG_PATH,
         env_cfg: Mapping[str, Any] | None = None,
         reward_cfg: Mapping[str, Any] | None = None,
         gripper: str | None = None,
@@ -106,12 +106,12 @@ class Sim2RealBoxPickPlaceEnv:
         import genesis as gs
 
         self._gs = gs
-        recipe = yaml.safe_load(Path(recipe_path).read_text(encoding="utf-8"))
-        base_env_cfg = dict(recipe["environment"])
+        raw_cfg = yaml.safe_load(Path(train_config_path).read_text(encoding="utf-8"))
+        base_env_cfg = dict(raw_cfg["environment"])
         if env_cfg is not None:
             base_env_cfg.update(dict(env_cfg))
         self.cfg: dict[str, Any] = base_env_cfg
-        self.reward_cfg: dict[str, Any] = dict(reward_cfg if reward_cfg is not None else recipe["reward"])
+        self.reward_cfg: dict[str, Any] = dict(reward_cfg if reward_cfg is not None else raw_cfg["reward"])
         self.dr_cfg: dict[str, Any] = dict(self.cfg.get("dr", {}))
         self.dr_enabled = bool(self.dr_cfg.get("enabled", True) if dr_enabled is None else dr_enabled)
 

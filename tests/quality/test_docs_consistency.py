@@ -247,7 +247,7 @@ def test_tracked_files_contain_no_real_serials_or_lab_ips() -> None:
     assert not hits, "\n".join(hits)
 
 
-def test_pyproject_declares_recipe_package_data_and_no_unused_deps() -> None:
+def test_pyproject_declares_train_config_package_data_and_no_unused_deps() -> None:
     import tomllib
 
     from packaging.requirements import Requirement
@@ -256,6 +256,6 @@ def test_pyproject_declares_recipe_package_data_and_no_unused_deps() -> None:
     deps = {Requirement(spec).name.lower() for spec in pyproject["project"]["dependencies"]}
     assert {"scipy", "trimesh", "pin", "pinocchio", "coal", "hpp-fcl", "ikpy"}.isdisjoint(deps)
     pkg_data = pyproject["tool"]["setuptools"]["package-data"]
-    assert pkg_data["examples.rl.reach"] == ["recipe.yaml"]
-    assert pkg_data["examples.rl.pick_place"] == ["recipe.yaml"]
-    assert pkg_data["examples.rl.sim2real_pick_place.rl"] == ["recipe.yaml"]
+    assert pkg_data["examples.rl.reach"] == ["train_config.yaml"]
+    assert pkg_data["examples.rl.pick_place"] == ["train_config.yaml"]
+    assert pkg_data["examples.rl.sim2real_pick_place.rl"] == ["train_config.yaml"]

@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from .env_setup import (
-    DEFAULT_RECIPE,
+    DEFAULT_TRAIN_CONFIG,
     PICK_PLACE_FRAMEWORKS,
     check_rsl_rl_installed,
     check_sb3_installed,
@@ -31,7 +31,7 @@ from ufactory.simulation.compat import require_genesis_runtime
 from ufactory.training import (
     detect_checkpoint_framework,
     validate_and_load_rsl_checkpoint,
-    validate_checkpoint_artifacts,
+    validate_checkpoint,
 )
 
 from .config import (
@@ -196,7 +196,7 @@ def main() -> None:
         help="RL framework: rsl_rl or sb3 (default: auto-detect from checkpoint)",
     )
     parser.add_argument("--robot", default="xarm6", choices=PICK_PLACE_RL_ROBOTS)
-    parser.add_argument("--recipe", type=Path, default=DEFAULT_RECIPE)
+    parser.add_argument("--train-config", type=Path, default=DEFAULT_TRAIN_CONFIG)
     parser.add_argument("--robot-config", type=Path)
     parser.add_argument("-B", "--num-envs", type=int, default=32)
     parser.add_argument("--episodes", type=int, default=64)
@@ -224,7 +224,7 @@ def main() -> None:
     torch.set_num_threads(4)
     expected_env, expected_reward, expected_robot = build_pick_place_task_configs(
         args.robot,
-        recipe_path=args.recipe,
+        train_config_path=args.train_config,
         robot_config_path=args.robot_config,
     )
 
@@ -240,7 +240,7 @@ def main() -> None:
             parser.error(f"--framework {args.framework} does not match checkpoint framework {framework}")
         if framework == "rsl_rl":
             check_rsl_rl_installed()
-            loaded_state, artifact, meta = validate_and_load_rsl_checkpoint(
+            loaded_state, run_config, meta = validate_and_load_rsl_checkpoint(
                 checkpoint,
                 config_path,
                 map_location="cpu",
@@ -252,7 +252,7 @@ def main() -> None:
             )
         else:
             check_sb3_installed()
-            artifact, meta = validate_checkpoint_artifacts(
+            run_config, meta = validate_checkpoint(
                 checkpoint,
                 config_path,
                 expected_task="pick_place",
@@ -262,10 +262,10 @@ def main() -> None:
                 env_keys=PICK_PLACE_ENV_CHECK_KEYS,
                 task_validator=validate_pick_place_checkpoint,
             )
-        env_cfg = deepcopy(artifact["env"])
-        reward_cfg = deepcopy(artifact["reward"])
-        robot_cfg = deepcopy(artifact["robot"])
-        train_cfg = deepcopy(artifact["train"])
+        env_cfg = deepcopy(run_config["env"])
+        reward_cfg = deepcopy(run_config["reward"])
+        robot_cfg = deepcopy(run_config["robot"])
+        train_cfg = deepcopy(run_config["train"])
         extra_meta = {
             "framework": framework,
             "checkpoint": str(checkpoint),

@@ -13,12 +13,12 @@ from ufactory.config import ConfigError, load_robot_config
 from ufactory.robots import robot_urdf
 from ufactory.simulation.bio_g2_adapter import axis_rotation, origin_transform
 from ufactory.training import (
-    ArtifactError,
+    CheckpointError,
     extract_env_params,
-    load_training_config,
-    validate_checkpoint_artifacts,
+    load_run_config,
+    validate_checkpoint,
     write_checkpoint_meta,
-    write_training_config,
+    write_run_config,
 )
 
 from examples.rl.reach.config import (
@@ -29,7 +29,7 @@ from examples.rl.reach.config import (
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
-RECIPE = PROJECT_ROOT / "examples" / "rl" / "reach" / "recipe.yaml"
+TRAIN_CONFIG = PROJECT_ROOT / "examples" / "rl" / "reach" / "train_config.yaml"
 
 
 def test_joint_delta_respects_servo_speed_cap() -> None:
@@ -150,8 +150,8 @@ def test_reach_task_config_supports_all_robots_and_round_trips(
     urdf_suffix: str,
 ) -> None:
     with pytest.raises(ValueError, match="unsupported reach RL robot"):
-        build_reach_task_configs("unknown_arm", recipe_path=RECIPE)
-    env_cfg, reward_cfg, robot_cfg = build_reach_task_configs(robot, recipe_path=RECIPE)
+        build_reach_task_configs("unknown_arm", train_config_path=TRAIN_CONFIG)
+    env_cfg, reward_cfg, robot_cfg = build_reach_task_configs(robot, train_config_path=TRAIN_CONFIG)
     assert env_cfg["task_name"] == "reach"
     assert env_cfg["env_version"] == 3
     assert robot_cfg["robot_key"]
@@ -170,9 +170,9 @@ def test_reach_task_config_supports_all_robots_and_round_trips(
 
 
 def test_reach_training_config_keeps_env_params(tmp_path: Path) -> None:
-    env_cfg, reward_cfg, robot_cfg = build_reach_task_configs("xarm6", recipe_path=RECIPE)
+    env_cfg, reward_cfg, robot_cfg = build_reach_task_configs("xarm6", train_config_path=TRAIN_CONFIG)
     target = tmp_path / "config.yaml"
-    write_training_config(
+    write_run_config(
         target,
         task="reach",
         robot_key="xarm6_1305",
@@ -181,7 +181,7 @@ def test_reach_training_config_keeps_env_params(tmp_path: Path) -> None:
         robot=robot_cfg,
         train={"seed": 1},
     )
-    loaded = load_training_config(target)
+    loaded = load_run_config(target)
     assert loaded["task"] == "reach"
     assert extract_env_params(loaded["env"], keys=REACH_ENV_CHECK_KEYS) == extract_env_params(
         env_cfg, keys=REACH_ENV_CHECK_KEYS
@@ -198,9 +198,9 @@ class BlockTorch(importlib.abc.MetaPathFinder):
 sys.meta_path.insert(0, BlockTorch())
 from ufactory.training import build_train_config
 from examples.rl.reach.config import build_reach_task_configs
-env, _, _ = build_reach_task_configs("xarm6", recipe_path="examples/rl/reach/recipe.yaml")
+env, _, _ = build_reach_task_configs("xarm6", train_config_path="examples/rl/reach/train_config.yaml")
 assert env["num_obs"] == 24
-build_train_config("examples/rl/reach/recipe.yaml", experiment_name="test", max_iterations=1)
+build_train_config("examples/rl/reach/train_config.yaml", experiment_name="test", max_iterations=1)
 """
     result = subprocess.run([sys.executable, "-c", code], cwd=PROJECT_ROOT, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
@@ -211,27 +211,27 @@ def test_reach_rejects_non_5mm_success_distance(tmp_path: Path, distance: float)
     override_yaml = tmp_path / "runtime.yaml"
     override_yaml.write_text(f"format_version: 1\ntask:\n  parameters:\n    success_distance_m: {distance}\n")
     with pytest.raises(ValueError, match="success_distance_m must be 0.005"):
-        build_reach_task_configs("xarm6", recipe_path=RECIPE, robot_config_path=override_yaml)
+        build_reach_task_configs("xarm6", train_config_path=TRAIN_CONFIG, robot_config_path=override_yaml)
 
 
 def test_legacy_reach_checkpoint_requests_retraining(tmp_path: Path) -> None:
     torch = pytest.importorskip("torch")
-    env, reward, robot = build_reach_task_configs("xarm6", recipe_path=RECIPE)
+    env, reward, robot = build_reach_task_configs("xarm6", train_config_path=TRAIN_CONFIG)
     legacy = dict(env, num_obs=18)
     legacy.pop("env_version")
     config = tmp_path / "config.yaml"
-    write_training_config(
+    write_run_config(
         config, task="reach", robot_key="xarm6_1305", env=legacy, reward=reward, robot=robot, train={"seed": 1}
     )
     checkpoint = tmp_path / "model_0.pt"
     torch.save({"actor_state_dict": {}, "critic_state_dict": {}}, checkpoint)
     write_checkpoint_meta(
         checkpoint,
-        training_config=load_training_config(config),
+        training_config=load_run_config(config),
         action_mode="normalized_joint_position_delta",
     )
-    with pytest.raises(ArtifactError, match="retrain"):
-        validate_checkpoint_artifacts(
+    with pytest.raises(CheckpointError, match="retrain"):
+        validate_checkpoint(
             checkpoint,
             config,
             expected_task="reach",
@@ -243,21 +243,21 @@ def test_legacy_reach_checkpoint_requests_retraining(tmp_path: Path) -> None:
 
 def test_reach_checkpoint_rejects_non_5mm_success_distance(tmp_path: Path) -> None:
     torch = pytest.importorskip("torch")
-    env, reward, robot = build_reach_task_configs("xarm6", recipe_path=RECIPE)
+    env, reward, robot = build_reach_task_configs("xarm6", train_config_path=TRAIN_CONFIG)
     env["success_distance_m"] = 0.01
     config = tmp_path / "config.yaml"
-    write_training_config(
+    write_run_config(
         config, task="reach", robot_key="xarm6_1305", env=env, reward=reward, robot=robot, train={"seed": 7}
     )
     checkpoint = tmp_path / "model_0.pt"
     torch.save({"actor_state_dict": {}, "critic_state_dict": {}}, checkpoint)
     write_checkpoint_meta(
         checkpoint,
-        training_config=load_training_config(config),
+        training_config=load_run_config(config),
         action_mode="normalized_joint_position_delta",
     )
-    with pytest.raises(ArtifactError, match="success_distance_m.*5 mm"):
-        validate_checkpoint_artifacts(
+    with pytest.raises(CheckpointError, match="success_distance_m.*5 mm"):
+        validate_checkpoint(
             checkpoint,
             config,
             expected_task="reach",
@@ -303,20 +303,20 @@ def test_reach_checkpoint_is_decoupled_from_gripper_and_global_runtime_hash(tmp_
     with pytest.raises(ConfigError, match="reach task does not support gripper"):
         load_robot_config("xarm6", task="reach", overrides={"gripper.kp": 99.0})
 
-    env, reward, robot = build_reach_task_configs("xarm6", recipe_path=RECIPE)
+    env, reward, robot = build_reach_task_configs("xarm6", train_config_path=TRAIN_CONFIG)
     saved_env = dict(env, runtime_config_sha256="legacy_global_hash_before_g2_recalibration")
     config = tmp_path / "config.yaml"
-    write_training_config(
+    write_run_config(
         config, task="reach", robot_key="xarm6_1305", env=saved_env, reward=reward, robot=robot, train={"seed": 7}
     )
     checkpoint = tmp_path / "model_299.pt"
     torch.save({"actor_state_dict": {}, "critic_state_dict": {}}, checkpoint)
     write_checkpoint_meta(
         checkpoint,
-        training_config=load_training_config(config),
+        training_config=load_run_config(config),
         action_mode="normalized_joint_position_delta",
     )
-    validated_cfg, meta = validate_checkpoint_artifacts(
+    validated_cfg, meta = validate_checkpoint(
         checkpoint,
         config,
         expected_task="reach",
@@ -331,14 +331,14 @@ def test_reach_checkpoint_is_decoupled_from_gripper_and_global_runtime_hash(tmp_
 
 def test_legacy_32_substep_reach_checkpoint_requires_explicit_override(tmp_path: Path) -> None:
     torch = pytest.importorskip("torch")
-    default_env, reward, robot = build_reach_task_configs("xarm6", recipe_path=RECIPE)
+    default_env, reward, robot = build_reach_task_configs("xarm6", train_config_path=TRAIN_CONFIG)
     assert default_env["substeps"] == 2
     assert default_env["sim_rate_hz"] == pytest.approx(250.0)
     assert default_env["constraint_time_constant_s"] == pytest.approx(0.005)
 
     legacy_50hz_env = dict(default_env, sim_rate_hz=50.0, substeps=32, constraint_time_constant_s=0.00125)
     legacy_50hz_cfg = tmp_path / "config_50hz.yaml"
-    write_training_config(
+    write_run_config(
         legacy_50hz_cfg,
         task="reach",
         robot_key="xarm6_1305",
@@ -351,11 +351,11 @@ def test_legacy_32_substep_reach_checkpoint_requires_explicit_override(tmp_path:
     torch.save({"actor_state_dict": {}, "critic_state_dict": {}}, legacy_50hz_ckpt)
     write_checkpoint_meta(
         legacy_50hz_ckpt,
-        training_config=load_training_config(legacy_50hz_cfg),
+        training_config=load_run_config(legacy_50hz_cfg),
         action_mode="normalized_joint_position_delta",
     )
-    with pytest.raises(ArtifactError, match=r"sim_rate_hz.*substeps.*constraint_time_constant_s"):
-        validate_checkpoint_artifacts(
+    with pytest.raises(CheckpointError, match=r"sim_rate_hz.*substeps.*constraint_time_constant_s"):
+        validate_checkpoint(
             legacy_50hz_ckpt,
             legacy_50hz_cfg,
             expected_task="reach",
@@ -367,7 +367,7 @@ def test_legacy_32_substep_reach_checkpoint_requires_explicit_override(tmp_path:
 
     legacy_env = dict(default_env, substeps=32, constraint_time_constant_s=0.00125)
     config = tmp_path / "config.yaml"
-    write_training_config(
+    write_run_config(
         config,
         task="reach",
         robot_key="xarm6_1305",
@@ -380,12 +380,12 @@ def test_legacy_32_substep_reach_checkpoint_requires_explicit_override(tmp_path:
     torch.save({"actor_state_dict": {}, "critic_state_dict": {}}, checkpoint)
     write_checkpoint_meta(
         checkpoint,
-        training_config=load_training_config(config),
+        training_config=load_run_config(config),
         action_mode="normalized_joint_position_delta",
     )
 
-    with pytest.raises(ArtifactError, match=r"substeps.*constraint_time_constant_s"):
-        validate_checkpoint_artifacts(
+    with pytest.raises(CheckpointError, match=r"substeps.*constraint_time_constant_s"):
+        validate_checkpoint(
             checkpoint,
             config,
             expected_task="reach",
@@ -402,10 +402,10 @@ def test_legacy_32_substep_reach_checkpoint_requires_explicit_override(tmp_path:
     )
     legacy_expected_env, _, _ = build_reach_task_configs(
         "xarm6",
-        recipe_path=RECIPE,
+        train_config_path=TRAIN_CONFIG,
         robot_config_path=override_yaml,
     )
-    validated_cfg, _ = validate_checkpoint_artifacts(
+    validated_cfg, _ = validate_checkpoint(
         checkpoint,
         config,
         expected_task="reach",
@@ -432,10 +432,10 @@ def test_reach_rejects_mismatched_action_mode_and_writes_run_metadata(tmp_path: 
     assert override_yaml.resolve() in resolved_sources
 
     env_cfg, reward_cfg, robot_cfg = build_reach_task_configs(
-        "xarm6", recipe_path=RECIPE, robot_config_path=override_yaml
+        "xarm6", train_config_path=TRAIN_CONFIG, robot_config_path=override_yaml
     )
     cfg_path = tmp_path / "config.yaml"
-    write_training_config(
+    write_run_config(
         cfg_path,
         task="reach",
         robot_key="xarm6_1305",
@@ -444,17 +444,17 @@ def test_reach_rejects_mismatched_action_mode_and_writes_run_metadata(tmp_path: 
         robot=robot_cfg,
         train={"seed": 7},
     )
-    artifact = load_training_config(cfg_path)
+    run_config = load_run_config(cfg_path)
     ckpt_path = tmp_path / "model_0.pt"
     ckpt_path.write_bytes(b"dummy checkpoint")
     write_checkpoint_meta(
         ckpt_path,
-        training_config=artifact,
+        training_config=run_config,
         action_mode="unrelated_joint_velocity",
     )
 
-    with pytest.raises(ArtifactError, match="action mode"):
-        validate_checkpoint_artifacts(
+    with pytest.raises(CheckpointError, match="action mode"):
+        validate_checkpoint(
             ckpt_path,
             cfg_path,
             expected_task="reach",
@@ -466,10 +466,10 @@ def test_reach_rejects_mismatched_action_mode_and_writes_run_metadata(tmp_path: 
 
     write_checkpoint_meta(
         ckpt_path,
-        training_config=artifact,
+        training_config=run_config,
         action_mode=REACH_ACTION_MODE,
     )
-    _, meta = validate_checkpoint_artifacts(
+    _, meta = validate_checkpoint(
         ckpt_path,
         cfg_path,
         expected_task="reach",
@@ -484,7 +484,7 @@ def test_reach_rejects_mismatched_action_mode_and_writes_run_metadata(tmp_path: 
     meta_path = tmp_path / "run_metadata.json"
     write_run_metadata(
         meta_path,
-        training_config=artifact,
+        training_config=run_config,
         source_paths=list(resolved_sources),
     )
     run_meta = json.loads(meta_path.read_text(encoding="utf-8"))

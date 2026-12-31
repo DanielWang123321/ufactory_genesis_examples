@@ -1,4 +1,4 @@
-"""Control and artifact regression tests for end-to-end pick-place PPO."""
+"""Control and checkpoint regression tests for end-to-end pick-place PPO."""
 
 from __future__ import annotations
 
@@ -9,11 +9,11 @@ from types import SimpleNamespace
 import pytest
 from ufactory.config.models import G2_PHYSICS_MODEL
 from ufactory.training import (
-    ArtifactError,
-    load_training_config,
-    validate_checkpoint_artifacts,
+    CheckpointError,
+    load_run_config,
+    validate_checkpoint,
     write_checkpoint_meta,
-    write_training_config,
+    write_run_config,
 )
 
 from examples.rl.pick_place.config import (
@@ -341,13 +341,13 @@ def test_get_observations_uses_obs_forces_without_polluting_ground_truth(monkeyp
     torch.testing.assert_close(obs[:, 45:47], (env.obs_forces / 20).clamp(0, 1))
 
 
-def artifact(tmp_path: Path, env: dict, action_mode: str):
+def ckpt_bundle(tmp_path: Path, env: dict, action_mode: str):
     torch = pytest.importorskip("torch")
     config = tmp_path / "config.yaml"
-    write_training_config(config, task="pick_place", robot_key="xarm6_1305", env=env, reward={}, robot={}, train={})
+    write_run_config(config, task="pick_place", robot_key="xarm6_1305", env=env, reward={}, robot={}, train={})
     checkpoint = tmp_path / "model_0.pt"
     torch.save({"actor_state_dict": {}, "critic_state_dict": {}}, checkpoint)
-    write_checkpoint_meta(checkpoint, training_config=load_training_config(config), action_mode=action_mode)
+    write_checkpoint_meta(checkpoint, training_config=load_run_config(config), action_mode=action_mode)
     return checkpoint, config
 
 
@@ -358,9 +358,9 @@ def test_old_phase_checkpoint_requires_retraining(tmp_path):
         (4, 70, "cartesian_and_g2_gap_delta_v4"),
     ):
         env = {"env_version": old_ver, "num_obs": old_obs, "num_actions": 4, "physics_model": G2_PHYSICS_MODEL}
-        checkpoint, config = artifact(tmp_path, env, old_action_mode)
-        with pytest.raises(ArtifactError, match="v5.*retrain"):
-            validate_checkpoint_artifacts(
+        checkpoint, config = ckpt_bundle(tmp_path, env, old_action_mode)
+        with pytest.raises(CheckpointError, match="v5.*retrain"):
+            validate_checkpoint(
                 checkpoint,
                 config,
                 expected_task="pick_place",
@@ -390,11 +390,11 @@ def test_v3_control_settings_are_validated(tmp_path, field, value):
         "control": "cartesian_and_g2_gap_increment",
         "physics_model": G2_PHYSICS_MODEL,
     }
-    checkpoint, config = artifact(tmp_path, env, PICK_PLACE_ACTION_MODE)
+    checkpoint, config = ckpt_bundle(tmp_path, env, PICK_PLACE_ACTION_MODE)
     expected = deepcopy(env)
     expected[field] = value
-    with pytest.raises(ArtifactError, match="runtime config body"):
-        validate_checkpoint_artifacts(
+    with pytest.raises(CheckpointError, match="runtime config body"):
+        validate_checkpoint(
             checkpoint,
             config,
             expected_task="pick_place",
@@ -412,9 +412,9 @@ def test_v3_checkpoint_meta_rejects_wrong_executor(tmp_path):
         "num_actions": 4,
         "physics_model": G2_PHYSICS_MODEL,
     }
-    checkpoint, config = artifact(tmp_path, env, "guarded")
-    with pytest.raises(ArtifactError, match="action mode"):
-        validate_checkpoint_artifacts(
+    checkpoint, config = ckpt_bundle(tmp_path, env, "guarded")
+    with pytest.raises(CheckpointError, match="action mode"):
+        validate_checkpoint(
             checkpoint,
             config,
             expected_task="pick_place",
@@ -427,13 +427,13 @@ def test_v3_checkpoint_loads_when_metadata_matches(tmp_path):
 
     from examples.rl.pick_place.config import build_pick_place_task_configs
 
-    recipe = Path(__file__).resolve().parents[3] / "examples/rl/pick_place/recipe.yaml"
-    expected, _, _ = build_pick_place_task_configs("xarm6", recipe_path=recipe)
+    cfg_path = Path(__file__).resolve().parents[3] / "examples/rl/pick_place/train_config.yaml"
+    expected, _, _ = build_pick_place_task_configs("xarm6", train_config_path=cfg_path)
     assert expected["substeps"] == 2
     assert expected["sim_rate_hz"] == pytest.approx(250.0)
     assert expected["g2_physics"]["rate_hz"] == 250.0
     assert expected["constraint_time_constant_s"] == pytest.approx(0.005)
-    checkpoint, config = artifact(tmp_path, expected, PICK_PLACE_ACTION_MODE)
+    checkpoint, config = ckpt_bundle(tmp_path, expected, PICK_PLACE_ACTION_MODE)
     state, saved, meta = validate_and_load_rsl_checkpoint(
         checkpoint,
         config,
@@ -453,7 +453,7 @@ def test_public_pick_place_policy_samples_stay_finite_and_bounded() -> None:
 
     from packaging.version import Version
     from tensordict import TensorDict
-    from ufactory.training import load_training_recipe
+    from ufactory.training import load_train_config
 
     pytest.importorskip("rsl_rl")
     try:
@@ -465,13 +465,13 @@ def test_public_pick_place_policy_samples_stay_finite_and_bounded() -> None:
 
     from rsl_rl.models import MLPModel
 
-    recipe = load_training_recipe(Path(__file__).resolve().parents[3] / "examples/rl/pick_place/recipe.yaml")
+    raw_cfg = load_train_config(Path(__file__).resolve().parents[3] / "examples/rl/pick_place/train_config.yaml")
     obs = TensorDict({"policy": torch.randn(4096, 70)}, batch_size=[4096])
-    actor_cfg = deepcopy(recipe["train"]["actor"])
+    actor_cfg = deepcopy(raw_cfg["train"]["actor"])
     assert actor_cfg.pop("class_name") == "MLPModel"
     actor = MLPModel(
         obs,
-        recipe["train"]["obs_groups"],
+        raw_cfg["train"]["obs_groups"],
         "actor",
         output_dim=4,
         **actor_cfg,
@@ -752,12 +752,12 @@ def test_c10_gpu_flange_limits_and_finite_horizon_timeout() -> None:
 
         from examples.rl.pick_place.config import build_pick_place_task_configs
         from examples.rl.pick_place.env import XArm6PickPlaceEnv
-        from examples.rl.pick_place.env_setup import DEFAULT_RECIPE, setup_training_env
+        from examples.rl.pick_place.env_setup import DEFAULT_TRAIN_CONFIG, setup_training_env
         from ufactory.simulation.compat import require_genesis_runtime
         from ufactory.simulation.g2_adapter import pad_centers
 
         setup_training_env()
-        env_cfg, reward_cfg, robot_cfg = build_pick_place_task_configs("xarm6", recipe_path=DEFAULT_RECIPE)
+        env_cfg, reward_cfg, robot_cfg = build_pick_place_task_configs("xarm6", train_config_path=DEFAULT_TRAIN_CONFIG)
         env_cfg["num_envs"] = 4
         require_genesis_runtime(gs)
         gs.init(backend=gs.gpu, precision="32", logging_level="warning", seed=1)
@@ -816,12 +816,12 @@ def test_pick_place_direct_table_contact_sensor_criteria_gpu() -> None:
 
         from examples.rl.pick_place.config import build_pick_place_task_configs
         from examples.rl.pick_place.env import XArm6PickPlaceEnv
-        from examples.rl.pick_place.env_setup import DEFAULT_RECIPE, setup_training_env
+        from examples.rl.pick_place.env_setup import DEFAULT_TRAIN_CONFIG, setup_training_env
         from ufactory.simulation import contact_sensor_filter_link_ids
         from ufactory.simulation.compat import require_genesis_runtime
 
         setup_training_env()
-        env_cfg, reward_cfg, robot_cfg = build_pick_place_task_configs("xarm6", recipe_path=DEFAULT_RECIPE)
+        env_cfg, reward_cfg, robot_cfg = build_pick_place_task_configs("xarm6", train_config_path=DEFAULT_TRAIN_CONFIG)
         env_cfg["num_envs"] = 4
         require_genesis_runtime(gs)
         gs.init(backend=gs.gpu, precision="32", logging_level="warning", seed=1)
@@ -1281,10 +1281,10 @@ def test_pick_place_sb3_config_checkpoint_and_inference(tmp_path: Path, monkeypa
                 self.episode_length_buf[idx] = 0
             return self.get_observations(), torch.zeros(2), done, torch.zeros_like(done), extras
 
-    recipe = Path(__file__).resolve().parents[3] / "examples/rl/pick_place/recipe.yaml"
-    expected_env, reward_cfg, robot_cfg = build_pick_place_task_configs("xarm6", recipe_path=recipe)
+    cfg_path = Path(__file__).resolve().parents[3] / "examples/rl/pick_place/train_config.yaml"
+    expected_env, reward_cfg, robot_cfg = build_pick_place_task_configs("xarm6", train_config_path=cfg_path)
     train_cfg = build_sb3_train_config(
-        recipe,
+        cfg_path,
         experiment_name="pp_sb3_test",
         max_iterations=1,
         num_envs=2,
@@ -1297,7 +1297,7 @@ def test_pick_place_sb3_config_checkpoint_and_inference(tmp_path: Path, monkeypa
     vec_norm = VecNormalize(Sb3VecEnvWrapper(_MiniPickPlaceEnv()), norm_obs=True, norm_reward=False, clip_obs=10.0)
     model = build_sb3_model(train_cfg, env=vec_norm, num_envs=2, device="cpu")
     config_path = tmp_path / "config.yaml"
-    write_training_config(
+    write_run_config(
         config_path,
         task="pick_place",
         robot_key="xarm6_1305",
@@ -1306,7 +1306,7 @@ def test_pick_place_sb3_config_checkpoint_and_inference(tmp_path: Path, monkeypa
         robot=robot_cfg,
         train=train_cfg,
     )
-    loaded_cfg = load_training_config(config_path)
+    loaded_cfg = load_run_config(config_path)
     ckpt = save_sb3_checkpoint(
         model,
         tmp_path / "model_0.zip",
@@ -1338,7 +1338,7 @@ def test_pick_place_sb3_config_checkpoint_and_inference(tmp_path: Path, monkeypa
     )
     tampered_env = deepcopy(expected_env)
     tampered_env["action_scale"] = 0.02
-    with pytest.raises(ArtifactError, match="runtime config body"):
+    with pytest.raises(CheckpointError, match="runtime config body"):
         validate_and_load_sb3_checkpoint(
             ckpt,
             config_path,
@@ -1361,8 +1361,8 @@ def test_rl_batch_control_and_independent_reset() -> None:
     from examples.rl.pick_place.env import XArm6PickPlaceEnv
 
     num_envs = 4
-    recipe = Path(__file__).resolve().parents[3] / "examples/rl/pick_place/recipe.yaml"
-    env_cfg, reward, robot = build_pick_place_task_configs("xarm6", recipe_path=recipe)
+    cfg_path = Path(__file__).resolve().parents[3] / "examples/rl/pick_place/train_config.yaml"
+    env_cfg, reward, robot = build_pick_place_task_configs("xarm6", train_config_path=cfg_path)
     env_cfg.update(num_envs=num_envs)
     with GenesisRuntimeManager(load_robot_config("xarm6").simulation):
         assert str(gs.device).startswith("cuda"), "GPU acceptance must not silently fall back to CPU"

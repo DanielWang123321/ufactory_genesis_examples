@@ -11,7 +11,7 @@ from typing import Any
 from ufactory.config import load_robot_config
 from ufactory.robots.paths import robot_urdf
 from ufactory.robots.registry import robot_cli_choices
-from ufactory.training import ArtifactError, CheckpointMeta, load_training_recipe
+from ufactory.training import CheckpointError, CheckpointMeta, load_train_config
 
 REACH_ENV_VERSION = 3
 REACH_SUCCESS_DISTANCE_M = 0.005
@@ -72,7 +72,7 @@ def effective_max_joint_delta_rad(
 def build_reach_task_configs(
     robot: str,
     *,
-    recipe_path: str | Path,
+    train_config_path: str | Path,
     robot_config_path: str | Path | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     """Resolve the bare-arm reach task for any supported UFACTORY robot."""
@@ -83,8 +83,8 @@ def build_reach_task_configs(
     params = config.task.parameters
     if float(params["success_distance_m"]) != REACH_SUCCESS_DISTANCE_M:
         raise ValueError("reach success_distance_m must be 0.005 (5 mm)")
-    recipe = load_training_recipe(recipe_path)
-    env_cfg = deepcopy(recipe["environment"])
+    train_cfg = load_train_config(train_config_path)
+    env_cfg = deepcopy(train_cfg["environment"])
     ctrl_dt = float(params["control_dt_s"])
     action_scale = float(params["action_scale_rad"])
     action_clip = float(params["action_clip"])
@@ -98,9 +98,9 @@ def build_reach_task_configs(
     num_obs = int(config.robot.dof) * 3 + 6
     num_actions = int(config.robot.dof)
     if "num_obs" in env_cfg and int(env_cfg["num_obs"]) != num_obs:
-        raise ValueError(f"reach recipe num_obs must be {num_obs}, got {env_cfg['num_obs']}")
+        raise ValueError(f"reach train_config num_obs must be {num_obs}, got {env_cfg['num_obs']}")
     if "num_actions" in env_cfg and int(env_cfg["num_actions"]) != num_actions:
-        raise ValueError(f"reach recipe num_actions must be {num_actions}, got {env_cfg['num_actions']}")
+        raise ValueError(f"reach train_config num_actions must be {num_actions}, got {env_cfg['num_actions']}")
     env_cfg.update(
         {
             "task_name": "reach",
@@ -145,7 +145,7 @@ def build_reach_task_configs(
         robot_cfg["armature"] = list(joint_dyn.armature)
         robot_cfg["damping"] = list(joint_dyn.damping)
         robot_cfg["frictionloss"] = list(joint_dyn.frictionloss)
-    return env_cfg, deepcopy(recipe["reward"]), robot_cfg
+    return env_cfg, deepcopy(train_cfg["reward"]), robot_cfg
 
 
 def validate_reach_checkpoint(
@@ -157,13 +157,12 @@ def validate_reach_checkpoint(
     env = config["env"]
     if config.get("task") == "reach":
         if env.get("env_version") != REACH_ENV_VERSION:
-            raise ArtifactError(
+            raise CheckpointError(
                 "reach environment version changed (3 * dof + 6 observations, accumulated commands); retrain the policy"
             )
         if meta.action_mode != REACH_ACTION_MODE:
-            raise ArtifactError(
-                f"checkpoint artifact mismatch: reach action mode must be {REACH_ACTION_MODE!r}, "
-                f"got {meta.action_mode!r}"
+            raise CheckpointError(
+                f"checkpoint mismatch: reach action mode must be {REACH_ACTION_MODE!r}, got {meta.action_mode!r}"
             )
         if env.get("success_distance_m") != REACH_SUCCESS_DISTANCE_M:
-            raise ArtifactError("checkpoint artifact mismatch: reach success_distance_m (5 mm required)")
+            raise CheckpointError("checkpoint mismatch: reach success_distance_m (5 mm required)")

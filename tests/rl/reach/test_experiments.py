@@ -1,4 +1,4 @@
-"""Reach workflow failure handling, artifact preservation and subprocess cleanup."""
+"""Reach workflow failure handling, output preservation and subprocess cleanup."""
 
 from __future__ import annotations
 
@@ -46,22 +46,26 @@ def test_defaults_and_three_seed_extension(tmp_path):
     assert "--framework" in experiments.common_options(sb3_args)
     import yaml
 
-    sac_recipe = yaml.safe_load((experiments.ROOT / "examples/rl/reach/recipe.yaml").read_text(encoding="utf-8"))
-    sac_recipe["train"]["sb3"] = {"algorithm": "SAC"}
-    sac_recipe_path = tmp_path / "sac_recipe.yaml"
-    sac_recipe_path.write_text(yaml.safe_dump(sac_recipe, sort_keys=False), encoding="utf-8")
+    sac_train_cfg = yaml.safe_load(
+        (experiments.ROOT / "examples/rl/reach/train_config.yaml").read_text(encoding="utf-8")
+    )
+    sac_train_cfg["train"]["sb3"] = {"algorithm": "SAC"}
+    sac_train_cfg_path = tmp_path / "sac_train_cfg.yaml"
+    sac_train_cfg_path.write_text(yaml.safe_dump(sac_train_cfg, sort_keys=False), encoding="utf-8")
     sac_args = experiments.parse_args(
-        ["--robot", "xarm6", "--framework", "sb3", "--recipe", str(sac_recipe_path), "--backend", "cpu"]
+        ["--robot", "xarm6", "--framework", "sb3", "--train-config", str(sac_train_cfg_path), "--backend", "cpu"]
     )
     assert sac_args.framework == "sb3"
 
-    td3_recipe = yaml.safe_load((experiments.ROOT / "examples/rl/reach/recipe.yaml").read_text(encoding="utf-8"))
-    td3_recipe["train"]["sb3"] = {"algorithm": "TD3"}
-    td3_recipe_path = tmp_path / "td3_recipe.yaml"
-    td3_recipe_path.write_text(yaml.safe_dump(td3_recipe, sort_keys=False), encoding="utf-8")
+    td3_train_cfg = yaml.safe_load(
+        (experiments.ROOT / "examples/rl/reach/train_config.yaml").read_text(encoding="utf-8")
+    )
+    td3_train_cfg["train"]["sb3"] = {"algorithm": "TD3"}
+    td3_train_cfg_path = tmp_path / "td3_train_cfg.yaml"
+    td3_train_cfg_path.write_text(yaml.safe_dump(td3_train_cfg, sort_keys=False), encoding="utf-8")
     with pytest.raises(ValueError, match="TD3"):
         experiments.parse_args(
-            ["--robot", "xarm6", "--framework", "sb3", "--recipe", str(td3_recipe_path), "--backend", "cpu"]
+            ["--robot", "xarm6", "--framework", "sb3", "--train-config", str(td3_train_cfg_path), "--backend", "cpu"]
         )
     experiments.record_experiment_metadata(tmp_path, args)
     recorded = json.loads((tmp_path / "experiment_meta.json").read_text())
@@ -88,7 +92,7 @@ def test_parse_args_backend_reads_runtime_config_and_allows_cli_override(tmp_pat
     "argv",
     [["--seeds", "7", "7"], ["-B", "0"], ["--max-iterations", "0"], ["--stage", "select"], ["--backend", "tpu"]],
 )
-def test_invalid_experiments_fail_before_creating_artifacts(argv):
+def test_invalid_experiments_fail_before_creating_outputs(argv):
     with pytest.raises(SystemExit) as exc:
         experiments.parse_args(argv)
     assert exc.value.code == 2
@@ -191,11 +195,11 @@ def test_require_backend_validation_and_cleanup():
 
 
 def test_existing_output_is_preserved(tmp_path):
-    artifact = tmp_path / "existing.txt"
-    artifact.write_text("keep")
+    existing = tmp_path / "existing.txt"
+    existing.write_text("keep")
     with pytest.raises(FileExistsError):
         experiments.main(["--output", str(tmp_path)])
-    assert artifact.read_text() == "keep"
+    assert existing.read_text() == "keep"
     assert sorted(path.name for path in tmp_path.iterdir()) == ["existing.txt"]
 
 

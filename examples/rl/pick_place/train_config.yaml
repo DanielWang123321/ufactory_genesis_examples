@@ -1,4 +1,4 @@
-# End-to-end tabletop pick-and-place, pure PPO from the fixed home pose (C10 seed-stability recipe).
+# End-to-end tabletop pick-and-place, pure PPO from the fixed home pose (C10 seed-stability training config).
 format_version: 1
 environment:
   task_name: pick_place

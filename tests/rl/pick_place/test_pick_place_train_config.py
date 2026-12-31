@@ -1,15 +1,15 @@
-"""Default recipe and entry-point tests for examples/rl/pick_place."""
+"""Default training config and entry-point tests for examples/rl/pick_place."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
 import pytest
-from ufactory.training import load_training_recipe
+from ufactory.training import load_train_config
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 _PICK_PLACE_EXAMPLE = PROJECT_ROOT / "examples" / "rl" / "pick_place"
-GRASP_RECIPE = _PICK_PLACE_EXAMPLE / "recipe.yaml"
+DEFAULT_TRAIN_CONFIG = _PICK_PLACE_EXAMPLE / "train_config.yaml"
 
 
 @pytest.mark.parametrize(
@@ -46,15 +46,15 @@ GRASP_RECIPE = _PICK_PLACE_EXAMPLE / "recipe.yaml"
         (("train", "num_steps_per_env"), 32),
     ),
 )
-def test_default_recipe_values(key_path: tuple[str, ...], expected: object) -> None:
-    value = load_training_recipe(GRASP_RECIPE)
+def test_default_train_config_values(key_path: tuple[str, ...], expected: object) -> None:
+    value = load_train_config(DEFAULT_TRAIN_CONFIG)
     for key in key_path:
         value = value[key]
     assert value == expected
 
 
 def test_public_rl_tree_contains_only_pure_ppo_files() -> None:
-    assert sorted(path.name for path in _PICK_PLACE_EXAMPLE.glob("*.yaml")) == ["recipe.yaml"]
+    assert sorted(path.name for path in _PICK_PLACE_EXAMPLE.glob("*.yaml")) == ["train_config.yaml"]
     assert not (_PICK_PLACE_EXAMPLE / "pretrained").exists()
     assert not (_PICK_PLACE_EXAMPLE / "scenarios").exists()
     assert not (_PICK_PLACE_EXAMPLE / "random_start").exists()

@@ -45,7 +45,7 @@ Measured on an **NVIDIA GeForce RTX 4060 Ti (8 GB)** (`v0.4.0`, `JointServoDrive
 | `lite6` | 2.02 GB | 123 s / 107 s | `model_299.pt` | 100% / 100% | 4.34 / 4.33 mm |
 
 - VRAM is the training process peak; total time includes Genesis initialization and scene building.
-- Reduce `-B` (number of parallel environments) if VRAM or CPU resources are limited; `recipe.yaml` keeps `num_envs: 4096` as the default unless `-B` is passed. When resuming, `-B` must match the original run.
+- Reduce `-B` (number of parallel environments) if VRAM or CPU resources are limited; `train_config.yaml` keeps `num_envs: 4096` as the default unless `-B` is passed. When resuming, `-B` must match the original run.
 
 ## Train, select and validate
 
@@ -128,7 +128,7 @@ python -m examples.rl.reach.evaluate \
   --min-success-rate 0.95 --max-mean-distance-m 0.010 --quiet-episodes
 ```
 
-`run_experiments.py` also supports `--framework {rsl_rl,sb3}`. `--framework sb3` defaults to Stable-Baselines3 PPO and also supports SAC via `train.sb3.algorithm: SAC` (with optional `train.sb3.sac` hyperparameters) in a custom `--recipe`; other SB3 algorithms (`TD3`/`A2C`/`DDPG`) are rejected by built-in training entry points and can be driven directly via `Sb3VecEnvWrapper`. `evaluate.py`, `visualize.py`, and `train.py --resume` auto-detect the framework in order: **checkpoint metadata (`*.checkpoint_meta.json`) → `config.yaml` → file extension (`.pt` / `.zip`)**; formal checkpoint loading still requires metadata verification, and explicit `--framework` checks consistency (resuming also requires a matching `--recipe` algorithm).
+`run_experiments.py` also supports `--framework {rsl_rl,sb3}`. `--framework sb3` defaults to Stable-Baselines3 PPO and also supports SAC via `train.sb3.algorithm: SAC` (with optional `train.sb3.sac` hyperparameters) in a custom `--train-config`; other SB3 algorithms (`TD3`/`A2C`/`DDPG`) are rejected by built-in training entry points and can be driven directly via `Sb3VecEnvWrapper`. `evaluate.py`, `visualize.py`, and `train.py --resume` auto-detect the framework in order: **checkpoint metadata (`*.checkpoint_meta.json`) → `config.yaml` → file extension (`.pt` / `.zip`)**; formal checkpoint loading still requires metadata verification, and explicit `--framework` checks consistency (resuming also requires a matching `--train-config` algorithm).
 
 ### Resume training (optional)
 
@@ -190,13 +190,13 @@ python -m examples.rl.reach.visualize \
 ```
 
 - Robots are rendered with GLB visual models. Each arm holds for 1 s after success before starting its next episode. Close the window or press Ctrl+C to exit.
-- Keep the checkpoint, `config.yaml` and its `*.checkpoint_meta.json` in the same directory (the training output directory already satisfies this); when the metadata declares normalization stats (default for Reach SB3 runs), the matching `*.vec_normalize.json` must also be kept in that directory and pass SHA-256 verification.
+- Keep the checkpoint, `config.yaml` and its `*.checkpoint_meta.json` in the same directory (the training output directory already satisfies this); when the metadata declares normalization stats (default for Reach SB3 runs), the matching `*.vec_normalize.json` must also be kept in that directory.
 
 ## Configuration and files
 
 | File | Description |
 |---|---|
-| `recipe.yaml` | Number of parallel environments, reward weights, PPO hyperparameters |
+| `train_config.yaml` | Number of parallel environments, reward weights, PPO hyperparameters |
 | `assets/configs/tasks/reach.yaml` | Shared task parameters resolved from the installed `ufactory-genesis` package assets (not local to this repo): control period, episode length, success distance, action scaling, default target workspace (with `250 Hz` / `substeps = 2` firmware servo stepping) |
 | `assets/configs/tasks/robots/*_reach.yaml` | Per-robot bare-arm URDF and initial joint pose resolved from `ufactory-genesis`; `lite6` also sets a smaller target workspace |
 | `config.py`, `evaluation.py`, `logic.py`, `runtime.py` | Local task configuration, evaluation/selection helpers, reward/termination logic, and cache/backend runtime setup |
@@ -204,6 +204,6 @@ python -m examples.rl.reach.visualize \
 | `realtime_env.py`, `realtime_viewer.py` | Real-time inference: reuses the training environment with its own scene layout, success hold and real-time stepping |
 | `train.py`, `evaluate.py`, `visualize.py`, `run_experiments.py` | Command-line entry points |
 
-- Use `--recipe` and `--robot-config` to specify custom files.
+- Use `--train-config` and `--robot-config` to specify custom files.
 - Checkpoint loading verifies the task configuration and action mode; retrain after changing the task configuration.
 - Training logs, checkpoint metadata and cache setup share the `ufactory.training` framework layer from `ufactory-genesis` with Pick & Place.

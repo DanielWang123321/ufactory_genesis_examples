@@ -10,7 +10,7 @@ from typing import Any
 
 from ufactory.config import ConfigError, load_robot_config
 from ufactory.config.models import G2_PHYSICS_MODEL
-from ufactory.training import ArtifactError, CheckpointMeta, load_training_recipe
+from ufactory.training import CheckpointError, CheckpointMeta, load_train_config
 
 PICK_PLACE_ENV_VERSION = 5
 PICK_PLACE_NUM_OBS = 70
@@ -101,7 +101,7 @@ _PICK_PLACE_RUNTIME_OVERRIDES = frozenset(
         "simulation.g2.force_percent",
     }
 )
-_PICK_PLACE_RECIPE_FIELDS = frozenset(
+_PICK_PLACE_TRAIN_CONFIG_FIELDS = frozenset(
     {
         "task_name",
         "env_version",
@@ -255,7 +255,7 @@ def load_pick_place_rl_robot_config(robot: str, *, config_path: str | Path | Non
 def build_pick_place_task_configs(
     robot: str,
     *,
-    recipe_path: str | Path,
+    train_config_path: str | Path,
     robot_config_path: str | Path | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     """Resolve the retained xArm6 + Gripper G2 pick-place RL task."""
@@ -269,9 +269,9 @@ def build_pick_place_task_configs(
     if config.gripper is None or config.gripper.adapter != "g2":
         raise ValueError("the pick-place RL environment requires Gripper G2")
     params = config.task.parameters
-    recipe = load_training_recipe(recipe_path)
-    env_cfg = deepcopy(recipe["environment"])
-    unsupported = sorted(set(env_cfg) - _PICK_PLACE_RECIPE_FIELDS)
+    train_cfg = load_train_config(train_config_path)
+    env_cfg = deepcopy(train_cfg["environment"])
+    unsupported = sorted(set(env_cfg) - _PICK_PLACE_TRAIN_CONFIG_FIELDS)
     if unsupported:
         raise ValueError(f"unsupported pick-place RL environment fields: {', '.join(unsupported)}")
     if env_cfg.get("task_name", "pick_place") != "pick_place" or (
@@ -292,9 +292,9 @@ def build_pick_place_task_configs(
         env_cfg["contact_force_sensor"] = sensor_cfg
     else:
         env_cfg.pop("contact_force_sensor", None)
-    if float(env_cfg.get("reward_gamma", 0.995)) != float(recipe["train"]["algorithm"]["gamma"]):
+    if float(env_cfg.get("reward_gamma", 0.995)) != float(train_cfg["train"]["algorithm"]["gamma"]):
         raise ValueError("pick-place reward_gamma must match PPO gamma for potential shaping")
-    sb3_cfg = recipe["train"].get("sb3")
+    sb3_cfg = train_cfg["train"].get("sb3")
     if isinstance(sb3_cfg, dict):
         sb3_algo = str(sb3_cfg.get("algorithm", "PPO")).strip().upper()
         algo_cfg = sb3_cfg.get("ppo") if sb3_algo == "PPO" else (sb3_cfg.get("sac") if sb3_algo == "SAC" else None)
@@ -334,7 +334,7 @@ def build_pick_place_task_configs(
         "gripper_damping": config.gripper.damping,
         "gripper_frictionloss": config.gripper.frictionloss,
     }
-    return env_cfg, deepcopy(recipe["reward"]), robot_cfg
+    return env_cfg, deepcopy(train_cfg["reward"]), robot_cfg
 
 
 def validate_pick_place_checkpoint(
@@ -346,10 +346,10 @@ def validate_pick_place_checkpoint(
     env = config["env"]
     if config.get("task") == "pick_place":
         if env.get("env_version") != PICK_PLACE_ENV_VERSION:
-            raise ArtifactError(
+            raise CheckpointError(
                 "pick-place environment v5 switched contact reads to native ContactForce sensors; retrain the policy"
             )
         if meta.action_mode != PICK_PLACE_ACTION_MODE:
-            raise ArtifactError("checkpoint artifact mismatch: pick-place v5 action mode (retrain the policy)")
+            raise CheckpointError("checkpoint mismatch: pick-place v5 action mode (retrain the policy)")
         if env.get("physics_model") != G2_PHYSICS_MODEL:
-            raise ArtifactError("checkpoint artifact mismatch: G2 physics version (retrain the policy)")
+            raise CheckpointError("checkpoint mismatch: G2 physics version (retrain the policy)")
