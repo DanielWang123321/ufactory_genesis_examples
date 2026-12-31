@@ -179,20 +179,36 @@ def _fenced_shell_commands(doc: Path) -> list[str]:
     return commands
 
 
-def test_rl_readme_commands_match_entry_flags() -> None:
-    rl_docs = sorted(doc for doc in _tracked("*.md") if doc.is_relative_to(ROOT / "examples" / "rl"))
+def test_notice_asset_paths_exist() -> None:
+    text = (ROOT / "NOTICE").read_text(encoding="utf-8")
+    paths = [token for token in re.findall(r"`(examples/[^`]+)`", text)]
+    assert paths
+    missing = [path for path in paths if not (ROOT / path).exists()]
+    assert not missing, missing
+
+
+def test_rl_and_simulation_readme_commands_match_entry_flags() -> None:
+    docs = sorted(
+        doc
+        for doc in _tracked("*.md")
+        if doc.is_relative_to(ROOT / "examples" / "rl") or doc.is_relative_to(ROOT / "examples" / "simulation")
+    )
     checked = 0
-    for doc in rl_docs:
+    for doc in docs:
         rel = doc.relative_to(ROOT)
         for cmd in _fenced_shell_commands(doc):
             tokens = shlex.split(cmd, comments=True)
             if len(tokens) < 3 or tokens[0] not in {"python", "python3"} or tokens[1] != "-m":
                 continue
             module = tokens[2]
-            if not module.startswith("examples.rl."):
+            if not module.startswith(("examples.rl.", "examples.simulation.")):
                 continue
             script = ROOT / Path(*module.split(".")).with_suffix(".py")
-            assert script.is_file(), f"{rel}: unknown RL module {module}"
+            if not script.is_file():
+                pkg_run = ROOT / Path(*module.split(".")) / "run.py"
+                if pkg_run.is_file():
+                    script = pkg_run
+            assert script.is_file(), f"{rel}: unknown example module {module}"
             flag_specs = _extract_rl_script_flags(script)
             checked += 1
             argv = tokens[3:]
@@ -205,7 +221,7 @@ def test_rl_readme_commands_match_entry_flags() -> None:
                     assert argv[idx + 1].startswith("-"), (
                         f"{rel}: boolean flag {flag!r} on {module} takes no value (got {argv[idx + 1]!r})"
                     )
-    assert checked >= 20
+    assert checked >= 25
 
 
 def test_rl_docs_inline_flags_and_checkpoint_versions() -> None:
@@ -259,3 +275,4 @@ def test_pyproject_declares_train_config_package_data_and_no_unused_deps() -> No
     assert pkg_data["examples.rl.reach"] == ["train_config.yaml"]
     assert pkg_data["examples.rl.pick_place"] == ["train_config.yaml"]
     assert pkg_data["examples.rl.sim2real_pick_place.rl"] == ["train_config.yaml"]
+    assert pkg_data["examples.simulation.bio_g2_microplate"] == ["assets/microplate/*"]

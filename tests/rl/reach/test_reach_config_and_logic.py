@@ -10,8 +10,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 from ufactory.config import ConfigError, load_robot_config
+from ufactory.kinematics.orientation import axis_angle_matrix, rpy_matrix
 from ufactory.robots import robot_urdf
-from ufactory.simulation.bio_g2_adapter import axis_rotation, origin_transform
 from ufactory.training import (
     CheckpointError,
     extract_env_params,
@@ -72,6 +72,15 @@ def test_reach_observation_and_position_reward() -> None:
     assert action_penalty(joint_vel).shape == (2,)
 
 
+def _origin_transform(node: ET.Element | None) -> np.ndarray:
+    result = np.eye(4, dtype=np.float64)
+    if node is not None:
+        result[:3, 3] = np.fromstring(node.get("xyz", "0 0 0"), sep=" ")
+        roll, pitch, yaw = np.fromstring(node.get("rpy", "0 0 0"), sep=" ")
+        result[:3, :3] = rpy_matrix(float(roll), float(pitch), float(yaw))
+    return result
+
+
 def _urdf_ee_transform(
     urdf_path: str | Path, joint_names: tuple[str, ...], qpos: tuple[float, ...], ee_link: str
 ) -> np.ndarray:
@@ -82,13 +91,13 @@ def _urdf_ee_transform(
     link = "link_base"
     while link != ee_link:
         joint = by_parent[link]
-        transform = transform @ origin_transform(joint.find("origin"))
+        transform = transform @ _origin_transform(joint.find("origin"))
         name = joint.get("name")
         if name in q_map:
             axis_node = joint.find("axis")
             axis = np.fromstring(axis_node.get("xyz"), sep=" ") if axis_node is not None else np.array([0.0, 0.0, 1.0])
             rot = np.eye(4, dtype=np.float64)
-            rot[:3, :3] = axis_rotation(axis, q_map[name])
+            rot[:3, :3] = axis_angle_matrix(axis, q_map[name])
             transform = transform @ rot
         link = joint.find("child").get("link")
     return transform

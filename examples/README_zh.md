@@ -14,5 +14,6 @@
 | 目录 | 用途 |
 |---|---|
 | `rl/` | 裸臂 Reach、桌面 Pick & Place 与 Sim2Real 抓方块装箱（`xArm6` + `Gripper G2` / `Robotiq 2F-85` + `D435`）；见 [RL 索引](rl/README_zh.md) |
+| `simulation/` | 任务级 Genesis 工作站仿真（Bio Gripper G2 SBS 96 孔微孔板搬运）；见 [仿真索引](simulation/README_zh.md) |
 
 可视化、运动学校验与轨迹控制物理仿真示例位于主仓库 [`ufactory_genesis`](https://github.com/xArm-Developer/ufactory_genesis/blob/main/examples/README_zh.md)。

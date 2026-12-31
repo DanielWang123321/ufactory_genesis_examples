@@ -1,0 +1,24 @@
+# Third-party notices
+
+This repository's Python code is licensed under the MIT License (see `LICENSE`).
+The bundled microplate asset under `examples/simulation/bio_g2_microplate/assets/microplate/`
+includes material derived from upstream third-party sources and is **not** pure MIT-only content.
+
+## Upstream task assets
+
+### SBS 96-well microplate (`examples/simulation/bio_g2_microplate/assets/microplate/`)
+
+- **Upstream:** [ramonaoptics/labware](https://github.com/ramonaoptics/labware/tree/b2de87e717584b2e27f436ee03c17b827085e87b) (`b2de87e`).
+- **License:** BSD-3-Clause (`Copyright (c) 2026, Ramona Optics Inc.`; full text in `examples/simulation/bio_g2_microplate/assets/microplate/LICENSE.txt`).
+- **Modifications:** Generated `sbs_96_well.glb`, `sbs_96_well_convex.stl`, and `sbs_96_well.urdf` from `SBS_96_well_plate.json` for Genesis contact simulation.
+
+## Trademarks
+
+xArm, UF850, Lite6, UFACTORY, and related names are trademarks of their
+respective owners. Use of those names here describes hardware compatibility
+only and does not imply official product endorsement of this repository.
+
+## Contact
+
+For attribution corrections, open an issue on the GitHub repository listed in
+`pyproject.toml` / `README.md`.

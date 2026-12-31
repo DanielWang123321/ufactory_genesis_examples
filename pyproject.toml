@@ -8,8 +8,8 @@ version = "0.1.1"
 description = "Task-level RL, Sim2Real, and manipulation examples built on ufactory-genesis"
 readme = "README.md"
 requires-python = ">=3.12"
-license = "MIT"
-license-files = ["LICENSE"]
+license = "MIT AND BSD-3-Clause"
+license-files = ["LICENSE", "NOTICE", "examples/**/LICENSE*"]
 authors = [
     {name = "Daniel Wang", email = "daniel.wang@ufactory.cc"},
 ]
@@ -119,6 +119,8 @@ module = [
     "tensordict.*",
     "torch",
     "torch.*",
+    "trimesh",
+    "trimesh.*",
     "xarm.*",
 ]
 ignore_missing_imports = true
@@ -143,3 +145,4 @@ include = ["examples*"]
 "examples.rl.reach" = ["train_config.yaml"]
 "examples.rl.pick_place" = ["train_config.yaml"]
 "examples.rl.sim2real_pick_place.rl" = ["train_config.yaml"]
+"examples.simulation.bio_g2_microplate" = ["assets/microplate/*"]

@@ -1,10 +1,10 @@
 # ufactory_genesis_examples
 
-![Python](https://img.shields.io/badge/python-3.12%20%7C%203.13%20%7C%203.14-blue) ![License](https://img.shields.io/badge/license-MIT-green) ![Version](https://img.shields.io/badge/version-0.1.1-blue) ![CI](https://github.com/DanielWang123321/ufactory_genesis_examples/actions/workflows/ci.yml/badge.svg)
+![Python](https://img.shields.io/badge/python-3.12%20%7C%203.13%20%7C%203.14-blue) ![License](https://img.shields.io/badge/license-MIT%20%2F%20BSD--3--Clause-green) ![Version](https://img.shields.io/badge/version-0.1.1-blue) ![CI](https://github.com/DanielWang123321/ufactory_genesis_examples/actions/workflows/ci.yml/badge.svg)
 
 Task-level reinforcement learning, Sim2Real, and manipulation examples built on [`ufactory-genesis`](https://github.com/xArm-Developer/ufactory_genesis).
 
-[中文](README_zh.md) | [Installation](#installation) | [RL examples](#reinforcement-learning-examples) | [Sim2Real](examples/rl/sim2real_pick_place/README.md)
+[中文](README_zh.md) | [Installation](#installation) | [RL examples](#reinforcement-learning-examples) | [Simulation](#simulation-examples) | [Sim2Real](examples/rl/sim2real_pick_place/README.md)
 
 ## Installation
 
@@ -40,6 +40,10 @@ See the [examples overview](examples/README.md) and [RL index](examples/rl/READM
 
 > Real-robot Sim2Real runs must progress strictly through `dry-run` → `air-test --confirm-motion` → `live --confirm-motion` with no automatic error clearing; see [docs/sim2real_guide.md](docs/sim2real_guide.md) and [SECURITY.md](SECURITY.md).
 
+## Simulation examples
+
+1. **[Bio Gripper G2 microplate pick-and-place](examples/simulation/bio_g2_microplate/README.md)**: multi-arm (`xarm5`, `xarm6`, `xarm7`, `uf850`) SBS 96-well microplate workstation simulation with quintic Bézier transport, alignment/force/home guards, MuJoCo collision checks, and optional F/T sensor assembly.
+
 ## Quick checks
 
 ```bash
@@ -55,4 +59,4 @@ pytest tests/ -m "not gpu and not slow and not integration and not display and n
 
 ## License
 
-MIT License — see [LICENSE](LICENSE).
+MIT License — see [LICENSE](LICENSE). Third-party microplate asset attribution is listed in [NOTICE](NOTICE).
