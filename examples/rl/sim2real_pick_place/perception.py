@@ -31,8 +31,9 @@ from examples.rl.sim2real_pick_place.box_geometry import (
     SPAWN_X_RANGE_M,
     SPAWN_Y_RANGE_M,
     compose_calibrated_urdf,
-    resolve_d435_color_extrinsic,
+    resolve_wrist_camera_extrinsic,
 )
+from examples.rl.sim2real_pick_place.camera_spec import DEFAULT_CAMERA, get_camera_spec
 
 FloatArray = NDArray[np.float64]
 
@@ -187,6 +188,8 @@ def _fit_desk_plane(
     best_inliers: NDArray[np.bool_] | None = None
     best_count = -1
     n = pts_base.shape[0]
+    # Reject strongly tilted 3-point noise planes on smooth passive-stereo tabletops.
+    min_nz = math.cos(math.radians(max(float(cfg.max_desk_tilt_deg) * 2.5, 8.0)))
     for _ in range(cfg.ransac_iters):
         idx = rng.choice(n, size=3, replace=False)
         p0, p1, p2 = pts_base[idx]
@@ -195,7 +198,7 @@ def _fit_desk_plane(
         if norm < 1e-6:
             continue
         normal /= norm
-        if abs(float(normal[2])) < 0.8:
+        if abs(float(normal[2])) < min_nz:
             continue
         dists = np.abs((pts_base - p0) @ normal)
         inliers = dists <= cfg.ransac_thresh_m
@@ -530,6 +533,9 @@ class TabletopCubePerceptor:
         warmup: int = 8,
         samples: int = 5,
     ) -> tuple[CubeDetection, NDArray[np.uint8], NDArray[np.float32], CameraIntrinsics]:
+        flush_fn = getattr(cam, "flush_frames", None)
+        if callable(flush_fn):
+            flush_fn()
         for _ in range(warmup):
             cam.read_frame(align_to_color=True)
         depths: list[NDArray[np.float32]] = []
@@ -597,15 +603,23 @@ def replay_directory(
     calib_yaml: Path | None = None,
 ) -> dict[str, Any]:
     capture_meta = json.loads((replay_dir / "capture_meta.json").read_text(encoding="utf-8"))
+    cam_spec = get_camera_spec(str(capture_meta.get("camera_model", DEFAULT_CAMERA)))
     urdf_path = Path(capture_meta.get("urdf_path", ""))
     if not urdf_path.is_file():
-        urdf_path = compose_calibrated_urdf(capture_meta.get("sn") or DEFAULT_EXPECTED_SN)
-    t_link6_cam, _ = resolve_d435_color_extrinsic(urdf_path, calib_yaml)
+        urdf_path = compose_calibrated_urdf(capture_meta.get("sn") or DEFAULT_EXPECTED_SN, camera=cam_spec.name)
+    t_link6_cam, _ = resolve_wrist_camera_extrinsic(urdf_path, calib_yaml, camera=cam_spec.name)
 
     from examples.rl.sim2real_pick_place.box_geometry import build_collision_backend, flange_pose_matrix
 
     backend = build_collision_backend(urdf_path, include_box=False)
-    perceptor = TabletopCubePerceptor(CubePerceptionConfig())
+    perceptor = TabletopCubePerceptor(
+        CubePerceptionConfig(
+            desk_z_prior_m=cam_spec.desk_z_nominal_m if cam_spec.desk_z_nominal_m is not None else DEFAULT_DESK_Z_M,
+            red_sat_min=cam_spec.red_sat_min,
+            ransac_thresh_m=cam_spec.ransac_thresh_m,
+            min_depth_m=cam_spec.min_depth_m,
+        )
+    )
     captures = capture_meta["captures"]
     records: list[dict[str, Any]] = []
     tiles: list[NDArray[np.uint8]] = []

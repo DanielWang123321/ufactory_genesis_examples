@@ -823,3 +823,108 @@ def test_robotiq_2f_85_geometry_matches_mujoco_mesh_and_plans_trajectory_check()
     for item in plan.segment_checks:
         floor_mm = 4.0 if item.label in ("pregrasp->grasp", "grasp->lift") else 10.0
         assert item.min_dist_mm >= floor_mm, f"{item.label}: {item.min_dist_mm} < {floor_mm}"
+
+
+def test_camera_spec_payload_and_gemini_305_extrinsics() -> None:
+    from types import SimpleNamespace
+
+    from ufactory.robots.assembly import AssemblyError
+
+    from examples.rl.sim2real_pick_place.box_geometry import (
+        combined_tool_payload,
+        resolve_wrist_camera_extrinsic,
+        verify_live_camera_calibration,
+    )
+    from examples.rl.sim2real_pick_place.camera_spec import (
+        get_camera_spec,
+        parse_camera_res,
+    )
+
+    d435_spec = get_camera_spec("d435i")
+    g305_spec = get_camera_spec("orbbec_gemini_305")
+    assert d435_spec.name == "d435"
+    assert d435_spec.scan_warmup_frames == 6
+    assert d435_spec.scan_flange_pos_m == (0.320, 0.000, 0.420)
+    assert d435_spec.desk_z_nominal_m is None
+    assert g305_spec.name == "gemini_305"
+    assert g305_spec.reference_stream == "left"
+    assert g305_spec.default_res == (848, 480)
+    assert g305_spec.scan_warmup_frames == 28
+    assert g305_spec.scan_flange_pos_m == (0.300, 0.000, 0.325)
+    assert g305_spec.desk_z_nominal_m == pytest.approx(-0.0080)
+    assert parse_camera_res(None, camera="gemini_305") == (848, 480)
+    assert parse_camera_res("1280x720", camera="gemini_305") == (1280, 720)
+    with pytest.raises(ValueError, match="unsupported camera"):
+        get_camera_spec("thermal_cam")
+    with pytest.raises(ValueError, match="WxH"):
+        parse_camera_res("848-480")
+    with pytest.raises(ValueError, match="positive"):
+        parse_camera_res("0x480")
+
+    mass_g2, _ = combined_tool_payload("gripper_g2", "gemini_305")
+    mass_rq, com_rq = combined_tool_payload("robotiq_2f_85", "gemini_305")
+    assert mass_g2 == pytest.approx(0.867, abs=1e-6)
+    assert mass_rq == pytest.approx(1.155, abs=1e-6)
+    assert com_rq == pytest.approx((5.6, -0.1, 53.1))
+
+    # Live model/serial checks fail closed for Gemini 305.
+    bad_model = SimpleNamespace(get_calibration=lambda: SimpleNamespace(camera_model="d435", camera_sn="OB_TEST_01"))
+    with pytest.raises(RuntimeError, match="Expected live Orbbec Gemini 305"):
+        verify_live_camera_calibration(bad_model, None, camera="gemini_305")
+    bad_sn = SimpleNamespace(get_calibration=lambda: SimpleNamespace(camera_model="gemini_305", camera_sn="WRONG"))
+    with pytest.raises(RuntimeError, match="does not match expected serial"):
+        verify_live_camera_calibration(bad_sn, None, camera="gemini_305", expected_camera_sn="OB_TEST_01")
+
+    try:
+        urdf_g2 = compose_calibrated_urdf(DEFAULT_EXPECTED_SN, gripper="gripper_g2", camera="gemini_305")
+        urdf_rq = compose_calibrated_urdf(DEFAULT_EXPECTED_SN, gripper="robotiq_2f_85", camera="gemini_305")
+    except AssemblyError as exc:
+        if "excluded from PyPI wheel" in str(exc):
+            pytest.skip(str(exc))
+        raise
+
+    t_g2, _ = resolve_wrist_camera_extrinsic(urdf_g2, None, camera="gemini_305")
+    t_rq, _ = resolve_wrist_camera_extrinsic(urdf_rq, None, camera="gemini_305")
+    np.testing.assert_allclose(t_rq, t_g2, atol=1e-9)
+    np.testing.assert_allclose(t_rq[:3, 3] * 1000.0, [67.496, -8.997, 22.020], atol=0.01)
+
+
+def test_capture_and_detect_flushes_frames_before_warmup(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from ufactory.cameras import CameraIntrinsics
+
+    from examples.rl.sim2real_pick_place.perception import CubeDetection, CubePerceptionConfig, TabletopCubePerceptor
+
+    events: list[str] = []
+    intr = CameraIntrinsics(width=4, height=4, fx=10.0, fy=10.0, cx=1.5, cy=1.5)
+    rgb = np.zeros((4, 4, 3), dtype=np.uint8)
+    depth = np.full((4, 4), 0.3, dtype=np.float32)
+
+    class _FlushCam:
+        def flush_frames(self) -> int:
+            events.append("flush")
+            return 10
+
+        def read_frame(self, *, align_to_color: bool = True):
+            events.append("read")
+            return SimpleNamespace(rgb=rgb, aligned_depth_m=depth, color_intrinsics=intr)
+
+    class _NoFlushCam:
+        def read_frame(self, *, align_to_color: bool = True):
+            events.append("read_no_flush")
+            return SimpleNamespace(rgb=rgb, aligned_depth_m=depth, color_intrinsics=intr)
+
+    perceptor = TabletopCubePerceptor(CubePerceptionConfig())
+    monkeypatch.setattr(
+        perceptor,
+        "detect_single",
+        lambda *_a, **_kw: CubeDetection(valid=False, reason="no red cube candidate found"),
+    )
+
+    perceptor.capture_and_detect(_FlushCam(), np.eye(4, dtype=np.float64), warmup=3, samples=2)
+    assert events == ["flush", "read", "read", "read", "read", "read"]
+
+    events.clear()
+    perceptor.capture_and_detect(_NoFlushCam(), np.eye(4, dtype=np.float64), warmup=2, samples=1)
+    assert events == ["read_no_flush", "read_no_flush", "read_no_flush"]

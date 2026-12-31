@@ -57,6 +57,9 @@ real = [
     "pyrealsense2",
     "matplotlib>=3.8",
 ]
+orbbec = [
+    "pyorbbecsdk2>=2.1.2",
+]
 dev = [
     "pytest>=8.0",
     "pytest-xdist>=3.6",
@@ -104,6 +107,8 @@ module = [
     "PIL.*",
     "pyglet",
     "pyglet.*",
+    "pyorbbecsdk",
+    "pyorbbecsdk.*",
     "pyrealsense2",
     "pyrealsense2.*",
     "rsl_rl",

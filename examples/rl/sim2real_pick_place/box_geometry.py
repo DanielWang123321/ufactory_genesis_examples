@@ -50,6 +50,10 @@ from ufactory.safety.cartesian import (
     clamp_blend_radius_m as clamp_blend_radius_m,
 )
 
+from examples.rl.sim2real_pick_place.camera_spec import (
+    DEFAULT_CAMERA,
+    get_camera_spec,
+)
 from examples.rl.sim2real_pick_place.gripper_spec import (
     DEFAULT_GRIPPER,
     get_gripper_spec,
@@ -254,14 +258,27 @@ def choose_symmetric_yaw_deg(cube_yaw_deg: float, xy_m: tuple[float, float]) -> 
     return j1_deg + delta
 
 
+def combined_tool_payload(
+    gripper: str = DEFAULT_GRIPPER,
+    camera: str = DEFAULT_CAMERA,
+) -> tuple[float, tuple[float, float, float]]:
+    """Return combined ``(mass_kg, com_mm)`` adjusted for wrist camera mass delta vs D435 (75 g)."""
+    grip_spec = get_gripper_spec(gripper)
+    cam_spec = get_camera_spec(camera)
+    mass_kg = round(grip_spec.combined_tool_load_kg + (cam_spec.mass_kg - 0.075), 3)
+    return mass_kg, grip_spec.combined_tool_com_mm
+
+
 def compose_calibrated_urdf(
     expected_sn: str | None = DEFAULT_EXPECTED_SN,
     *,
     kinematics_yaml: Path | None = DEFAULT_KINEMATICS_YAML,
     gripper: str = DEFAULT_GRIPPER,
+    camera: str = DEFAULT_CAMERA,
 ) -> Path:
     spec = get_gripper_spec(gripper)
-    base_urdf = compose_robot_urdf("xarm6", spec.name, accessory="d435", mounting_plate=True)
+    cam_spec = get_camera_spec(camera)
+    base_urdf = compose_robot_urdf("xarm6", spec.name, accessory=cam_spec.name, mounting_plate=True)
     if kinematics_yaml is not None:
         kin_path = Path(kinematics_yaml)
         if not kin_path.is_file():
@@ -768,6 +785,58 @@ def compute_pick_place_heights_m(
     }
 
 
+def resolve_wrist_camera_extrinsic(
+    urdf_path: Path,
+    calib_path: Path | None,
+    *,
+    camera: str = DEFAULT_CAMERA,
+    expected_camera_sn: str | None = None,
+    expected_robot_sn: str | None = None,
+    require_robot_sn: bool = False,
+) -> tuple[FloatArray, CameraCalibration | None]:
+    """Resolve ``T_link6_optical_cv`` from CAD or a validated wrist-camera calibration YAML."""
+    cam_spec = get_camera_spec(camera)
+    if calib_path is None:
+        return compute_link_to_frame_transform(urdf_path, "link6", cam_spec.urdf_optical_frame), None
+    calib = load_camera_calibration(
+        calib_path,
+        expected_camera=cam_spec.name,
+        expected_serial=expected_camera_sn,
+        expected_robot_sn=expected_robot_sn,
+        require_robot_sn=require_robot_sn,
+    )
+    if calib.t_flange_optical_cv is None:
+        raise RuntimeError(f"Camera calibration {calib_path} missing hand-eye transform T_flange_optical_cv")
+    nominal_by_stream = {
+        stream: compute_flange_to_optical_cv(urdf_path, "link6", cam_spec.name, stream=stream)
+        for stream in cam_spec.streams
+    }
+    return resolve_stream_extrinsic(calib, cam_spec.reference_stream, nominal_by_stream), calib
+
+
+def verify_live_camera_calibration(
+    cam: Any,
+    calib: CameraCalibration | None,
+    *,
+    camera: str = DEFAULT_CAMERA,
+    expected_camera_sn: str | None = None,
+) -> None:
+    """Confirm an opened camera matches the expected model, bound calibration, and serial."""
+    cam_spec = get_camera_spec(camera)
+    get_profile = getattr(cam, "get_calibration", None)
+    if not callable(get_profile):
+        return
+    live_prof = get_profile()
+    label = "D435" if cam_spec.name == "d435" else cam_spec.display_name
+    if str(getattr(live_prof, "camera_model", "")) != cam_spec.name:
+        raise RuntimeError(f"Expected live {label} camera, got {getattr(live_prof, 'camera_model', None)!r}")
+    live_sn = str(getattr(live_prof, "camera_sn", "")).strip()
+    if calib is not None and live_sn != calib.camera_sn:
+        raise RuntimeError(f"Live {label} serial {live_sn!r} does not match calibration serial {calib.camera_sn!r}")
+    if expected_camera_sn is not None and live_sn != str(expected_camera_sn).strip():
+        raise RuntimeError(f"Live {label} serial {live_sn!r} does not match expected serial {expected_camera_sn!r}")
+
+
 def resolve_d435_color_extrinsic(
     urdf_path: Path,
     calib_path: Path | None,
@@ -776,23 +845,15 @@ def resolve_d435_color_extrinsic(
     expected_robot_sn: str | None = None,
     require_robot_sn: bool = False,
 ) -> tuple[FloatArray, CameraCalibration | None]:
-    """Resolve ``T_link6_color_optical_cv`` from CAD or a validated D435 calibration YAML."""
-    if calib_path is None:
-        return compute_link_to_frame_transform(urdf_path, "link6", "d435_color_optical_frame"), None
-    calib = load_camera_calibration(
+    """Backward-compatible wrapper resolving ``T_link6_color_optical_cv`` for D435."""
+    return resolve_wrist_camera_extrinsic(
+        urdf_path,
         calib_path,
-        expected_camera="d435",
-        expected_serial=expected_camera_sn,
+        camera="d435",
+        expected_camera_sn=expected_camera_sn,
         expected_robot_sn=expected_robot_sn,
         require_robot_sn=require_robot_sn,
     )
-    if calib.t_flange_optical_cv is None:
-        raise RuntimeError(f"Camera calibration {calib_path} missing hand-eye transform T_flange_optical_cv")
-    nominal_by_stream = {
-        stream: compute_flange_to_optical_cv(urdf_path, "link6", "d435", stream=stream)
-        for stream in ("color", "depth", "infra2")
-    }
-    return resolve_stream_extrinsic(calib, "color", nominal_by_stream), calib
 
 
 def verify_live_d435_calibration(
@@ -801,15 +862,5 @@ def verify_live_d435_calibration(
     *,
     expected_camera_sn: str | None = None,
 ) -> None:
-    """Confirm an opened camera reports D435 and matches the bound calibration / expected serial."""
-    get_profile = getattr(cam, "get_calibration", None)
-    if not callable(get_profile):
-        return
-    live_prof = get_profile()
-    if str(getattr(live_prof, "camera_model", "")) != "d435":
-        raise RuntimeError(f"Expected live D435 camera, got {getattr(live_prof, 'camera_model', None)!r}")
-    live_sn = str(getattr(live_prof, "camera_sn", "")).strip()
-    if calib is not None and live_sn != calib.camera_sn:
-        raise RuntimeError(f"Live D435 serial {live_sn!r} does not match calibration serial {calib.camera_sn!r}")
-    if expected_camera_sn is not None and live_sn != str(expected_camera_sn).strip():
-        raise RuntimeError(f"Live D435 serial {live_sn!r} does not match expected serial {expected_camera_sn!r}")
+    """Backward-compatible wrapper confirming an opened camera is the expected D435."""
+    verify_live_camera_calibration(cam, calib, camera="d435", expected_camera_sn=expected_camera_sn)

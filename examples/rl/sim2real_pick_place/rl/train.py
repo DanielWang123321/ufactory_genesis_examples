@@ -21,6 +21,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from ufactory.training.rsl_rl import RslRlVecEnvWrapper
 
+from examples.rl.sim2real_pick_place.camera_spec import SUPPORTED_CAMERAS
 from examples.rl.sim2real_pick_place.gripper_spec import DEFAULT_GRIPPER, SUPPORTED_GRIPPERS
 from examples.rl.sim2real_pick_place.rl.checkpoint import write_sim2real_checkpoint_meta
 from examples.rl.sim2real_pick_place.rl.env import DEFAULT_TRAIN_CONFIG_PATH, Sim2RealBoxPickPlaceEnv
@@ -30,6 +31,7 @@ def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--train-config", type=Path, default=DEFAULT_TRAIN_CONFIG_PATH)
     parser.add_argument("--gripper", choices=SUPPORTED_GRIPPERS, default=None)
+    parser.add_argument("--camera", choices=SUPPORTED_CAMERAS, default=None)
     parser.add_argument("--gripper-speed-percent", type=float, default=None)
     parser.add_argument("--gripper-force-percent", type=float, default=None)
     parser.add_argument("--num-envs", type=int, default=None)
@@ -79,6 +81,7 @@ def main() -> None:
         env_cfg=env_cfg,
         reward_cfg=reward_cfg,
         gripper=resolved_gripper,
+        camera=args.camera,
         gripper_speed_percent=args.gripper_speed_percent,
         gripper_force_percent=args.gripper_force_percent,
         dr_enabled=bool(args.dr),
@@ -94,6 +97,7 @@ def main() -> None:
         "environment": {
             **env_cfg,
             "gripper": env.gripper_name,
+            "camera": env.camera_name,
             "gripper_speed_percent": env.gripper_speed_percent,
             "gripper_force_percent": env.gripper_force_percent,
             "num_envs": num_envs,
@@ -198,6 +202,7 @@ def main() -> None:
         "out_dir": str(out_dir),
         "checkpoint": str(final_ckpt),
         "gripper": env.gripper_name,
+        "camera": env.camera_name,
         "num_envs": num_envs,
         "max_iterations": max_iterations,
         "seed": int(args.seed),

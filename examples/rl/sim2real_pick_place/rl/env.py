@@ -64,6 +64,7 @@ from examples.rl.sim2real_pick_place.box_geometry import (
     gripper_pad_heights_below_link6_m,
     urdf_drive_joint_z_from_link6,
 )
+from examples.rl.sim2real_pick_place.camera_spec import DEFAULT_CAMERA, get_camera_spec
 from examples.rl.sim2real_pick_place.gripper_spec import DEFAULT_GRIPPER, get_gripper_spec
 
 NUM_POLICY_OBS = 33
@@ -94,6 +95,7 @@ class Sim2RealBoxPickPlaceEnv:
         env_cfg: Mapping[str, Any] | None = None,
         reward_cfg: Mapping[str, Any] | None = None,
         gripper: str | None = None,
+        camera: str | None = None,
         gripper_speed_percent: float | None = None,
         gripper_force_percent: float | None = None,
         dr_enabled: bool | None = None,
@@ -118,6 +120,9 @@ class Sim2RealBoxPickPlaceEnv:
         resolved_gripper = gripper if gripper is not None else str(self.cfg.get("gripper", DEFAULT_GRIPPER))
         self.gripper_spec = get_gripper_spec(resolved_gripper)
         self.gripper_name = self.gripper_spec.name
+        resolved_camera = camera if camera is not None else str(self.cfg.get("camera", DEFAULT_CAMERA))
+        self.camera_spec = get_camera_spec(resolved_camera)
+        self.camera_name = self.camera_spec.name
 
         self.num_envs = int(num_envs if num_envs is not None else self.cfg["num_envs"])
         self.num_obs = NUM_POLICY_OBS
@@ -150,7 +155,9 @@ class Sim2RealBoxPickPlaceEnv:
 
         self.robot_config = load_robot_config("xarm6", gripper=self.gripper_name, task="packaging")
         self.box_spec = BoxTaskSpec.from_packaging_yaml()
-        self.urdf_path = compose_calibrated_urdf(DEFAULT_EXPECTED_SN, gripper=self.gripper_name)
+        self.urdf_path = compose_calibrated_urdf(
+            DEFAULT_EXPECTED_SN, gripper=self.gripper_name, camera=self.camera_name
+        )
         self.z_desk_nominal = float(self.cfg.get("z_desk_m", -0.0061))
         self.cube_size = float(self.box_spec.cube_size_m)
         self.cube_mass_nominal = float(self.box_spec.cube_mass_kg)

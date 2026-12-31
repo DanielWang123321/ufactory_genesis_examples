@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Added **Orbbec Gemini 305** multi-camera support (`--camera gemini_305`, default `848×480`, `--camera-res` / `--desk-z-mm` overrides, `desk_z_nominal_m = -0.0080` matching the 8 mm mounting-plate datum, and `flush_frames()` FIFO drain before `warmup`) across `examples/rl/sim2real_pick_place/` (`camera_spec.py`, `box_geometry.py`, `perception.py`, `deterministic_pick_place.py`, `rl_runner.py`, `rl/{env,train,evaluate,audit_policy}.py`, `viz/genesis_closed_loop.py`), reusing URDF CAD nominal extrinsics out of the box with zero retraining required (`254/256 = 99.22%` Full-DR blind eval, `0/16` MuJoCo audit collisions, and `20/20 = 100%` physical real-robot acceptance) and adding the optional `orbbec = ["pyorbbecsdk2>=2.1.2"]` extra in `pyproject.toml`.
+
 ### Changed
 
 - **Breaking (Terminology Cleanup — Align `packaging` Task Name and Config Path with `ufactory-genesis`):** Updated `assets/configs/tasks/packaging_showcase.yaml` → `packaging.yaml` (`examples/rl/sim2real_pick_place/box_geometry.py`), `task="packaging_showcase"` → `task="packaging"` (`rl/env.py`, `viz/genesis_closed_loop.py`), `test_box_spec_matches_packaging`, and bilingual RL index links (`[packaging simulation]` / `[装箱仿真]`).

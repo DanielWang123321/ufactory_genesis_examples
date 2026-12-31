@@ -48,6 +48,7 @@ CKPT_1200 = (
 
 def test_runner_and_audit_no_examples_or_fault_clear_calls() -> None:
     targets = [
+        ROOT / "camera_spec.py",
         ROOT / "gripper_spec.py",
         ROOT / "rl_runner.py",
         ROOT / "deterministic_pick_place.py",
@@ -3337,3 +3338,206 @@ def test_rl_runner_robotiq_2f_85_guard_and_fault_halt(tmp_path: Path, monkeypatc
     summary = json.loads(summaries[0].read_text(encoding="utf-8"))
     assert summary["model"]["gripper"] == "robotiq_2f_85"
     assert summary["trials"][0]["status"] == "hardware_fault"
+
+
+def test_rl_runner_gemini_305_dry_run_with_mocked_orbbec(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+    import sys
+    import types
+
+    from ufactory.robots.assembly import AssemblyError
+
+    import examples.rl.sim2real_pick_place.rl_runner as runner_mod
+    from examples.rl.sim2real_pick_place.perception import CubeDetection
+
+    try:
+        compose_calibrated_urdf(DEFAULT_EXPECTED_SN, gripper="robotiq_2f_85", camera="gemini_305")
+    except AssemblyError as exc:
+        if "excluded from PyPI wheel" in str(exc):
+            pytest.skip(str(exc))
+        raise
+
+    ckpt_path = tmp_path / "dummy.pt"
+    ckpt_path.write_bytes(b"dummy")
+    dummy_cfg = {
+        "environment": {
+            "z_desk_m": -0.00625,
+            "ctrl_dt": 0.04,
+            "cube_tip_clearance_m": 0.005,
+            "action_scale_xyz_m": 0.012,
+            "action_scale_gap_m": 0.008,
+            "setpoint_leash_m": 0.030,
+            "scan_flange_pos_m": [0.320, 0.000, 0.380],
+            "workspace_x_m": [0.220, 0.540],
+            "workspace_y_m": [-0.250, 0.350],
+            "workspace_z_max_m": 0.440,
+            "spawn_x_range_m": [0.275, 0.505],
+            "spawn_y_range_m": [-0.210, 0.095],
+        }
+    }
+    monkeypatch.setattr(runner_mod, "load_actor_only", lambda *_a, **_kw: (object(), dummy_cfg))
+    monkeypatch.setattr(runner_mod, "infer_action_deterministic", lambda *_a, **_kw: np.zeros(4, dtype=np.float64))
+
+    q_scan = [-0.007, -0.553, -0.449, 0.003, 1.002, -0.003]
+
+    class _FakeArm:
+        def __init__(self, *_a, **_kw) -> None:
+            self.axis = 6
+            self.device_type = 6
+            self.version = "2.8.2"
+            self.state = 2
+            self.mode = 0
+            self.error_code = 0
+            self.warn_code = 0
+            self.tcp_offset = [0.0, 0.0, 174.0, 0.0, 0.0, 0.0]
+            self.tcp_load = [1.155, [5.6, -0.1, 53.1]]
+            self.collision_sensitivity = 3
+            self.robotiq_status = {"gOBJ": 3, "gSTA": 3, "gGTO": 0, "gACT": 1, "gFLT": 0, "gPR": 0, "gPO": 3, "gCU": 0}
+
+        def set_baud_checkset_enable(self, _v: bool) -> int:
+            return 0
+
+        def get_robot_sn(self):
+            return 0, "TEST_SN_OB1"
+
+        def get_joint_states(self, is_radian: bool = True, num: int = 3):
+            return 0, [q_scan + [0.0], [0.0] * 7, [0.0] * 7]
+
+        def robotiq_get_status(self, number_of_registers: int = 3, check_baud: bool = True):
+            return 0, []
+
+        def get_state(self):
+            return 0, self.state
+
+        def disconnect(self) -> None:
+            return None
+
+    fake_xarm_pkg = types.ModuleType("xarm")
+    fake_wrapper = types.ModuleType("xarm.wrapper")
+    fake_wrapper.XArmAPI = _FakeArm  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "xarm", fake_xarm_pkg)
+    monkeypatch.setitem(sys.modules, "xarm.wrapper", fake_wrapper)
+
+    captured_cam_kw: dict[str, object] = {}
+
+    class _FakeOrbbecCam:
+        def __init__(self, *a, **kw):
+            captured_cam_kw.update(kw)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def get_calibration(self):
+            return types.SimpleNamespace(camera_model="gemini_305", camera_sn="TEST_CAM_305")
+
+    monkeypatch.setattr(runner_mod, "OrbbecCamera", _FakeOrbbecCam)
+    monkeypatch.setattr(runner_mod.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(
+        runner_mod.TabletopCubePerceptor,
+        "capture_and_detect",
+        lambda self, cam, t, warmup=6, samples=3: (
+            CubeDetection(
+                valid=True,
+                reason="ok",
+                cube_center_base_m=(0.35, -0.05, 0.00569),
+                cube_top_z_m=0.02069,
+                cube_height_m=0.030,
+                cube_yaw_deg=0.0,
+                z_desk_m=-0.00931,
+                desk_tilt_deg=0.2,
+                desk_point_count=1000,
+            ),
+            np.zeros((2, 2, 3), dtype=np.uint8),
+            np.zeros((2, 2), dtype=np.float32),
+            None,
+        ),
+    )
+
+    out_dir = tmp_path / "ob_dry_run"
+    runner_mod.main(
+        [
+            "--checkpoint",
+            str(ckpt_path),
+            "--camera",
+            "gemini_305",
+            "--gripper",
+            "robotiq_2f_85",
+            "--mode",
+            "dry-run",
+            "--ip",
+            "192.0.2.10",
+            "--expected-sn",
+            "TEST_SN_OB1",
+            "--camera-sn",
+            "TEST_CAM_305",
+            "--out-dir",
+            str(out_dir),
+        ]
+    )
+
+    assert captured_cam_kw["color_res"] == (848, 480)
+    assert captured_cam_kw["depth_res"] == (848, 480)
+    assert captured_cam_kw["ae_reference"] == 1
+    summaries = list(out_dir.glob("*/summary.json"))
+    assert len(summaries) == 1
+    summary = json.loads(summaries[0].read_text(encoding="utf-8"))
+    assert summary["model"]["camera"] == "gemini_305"
+    assert summary["model"]["camera_res"] == [848, 480]
+    assert summary["model"]["z_desk_nominal_mm"] == pytest.approx(-8.0)
+    assert summary["dry_run"]["cube_valid"] is True
+    assert summary["dry_run"]["guard_accepted"] is True
+
+    # Explicit --desk-z-mm override: matching value succeeds, out-of-range fails closed.
+    out_dir_ok = tmp_path / "ob_dry_run_override_ok"
+    runner_mod.main(
+        [
+            "--checkpoint",
+            str(ckpt_path),
+            "--camera",
+            "gemini_305",
+            "--gripper",
+            "robotiq_2f_85",
+            "--desk-z-mm",
+            "-9.0",
+            "--mode",
+            "dry-run",
+            "--ip",
+            "192.0.2.10",
+            "--expected-sn",
+            "TEST_SN_OB1",
+            "--camera-sn",
+            "TEST_CAM_305",
+            "--out-dir",
+            str(out_dir_ok),
+        ]
+    )
+    ok_summary = json.loads(next(out_dir_ok.glob("*/summary.json")).read_text(encoding="utf-8"))
+    assert ok_summary["model"]["z_desk_nominal_mm"] == pytest.approx(-9.0)
+    assert ok_summary["dry_run"]["guard_accepted"] is True
+
+    with pytest.raises(RuntimeError, match="differs from nominal"):
+        runner_mod.main(
+            [
+                "--checkpoint",
+                str(ckpt_path),
+                "--camera",
+                "gemini_305",
+                "--gripper",
+                "robotiq_2f_85",
+                "--desk-z-mm",
+                "-6.1",
+                "--mode",
+                "dry-run",
+                "--ip",
+                "192.0.2.10",
+                "--expected-sn",
+                "TEST_SN_OB1",
+                "--camera-sn",
+                "TEST_CAM_305",
+                "--out-dir",
+                str(tmp_path / "ob_dry_run_override_fail"),
+            ]
+        )

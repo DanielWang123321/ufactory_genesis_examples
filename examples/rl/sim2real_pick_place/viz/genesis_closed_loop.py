@@ -57,7 +57,6 @@ from ufactory.visualization.viewer import prime_visual_states, start_deferred_vi
 from examples.rl.sim2real_pick_place.box_geometry import (
     DEFAULT_EXPECTED_SN,
     JOINT_NAMES_6,
-    SCAN_FLANGE_POS_M,
     BoxTaskSpec,
     build_collision_backend,
     compose_calibrated_urdf,
@@ -66,6 +65,7 @@ from examples.rl.sim2real_pick_place.box_geometry import (
     solve_ik_dls,
     solve_symmetric_aligned_ik,
 )
+from examples.rl.sim2real_pick_place.camera_spec import DEFAULT_CAMERA, SUPPORTED_CAMERAS, get_camera_spec
 from examples.rl.sim2real_pick_place.gripper_spec import DEFAULT_GRIPPER, SUPPORTED_GRIPPERS, get_gripper_spec
 
 FloatArray = NDArray[np.float64]
@@ -279,6 +279,7 @@ def _compile_case_trajectory(
     dt_s: float,
     *,
     gripper: str = DEFAULT_GRIPPER,
+    camera: str = DEFAULT_CAMERA,
 ) -> dict[str, Any]:
     cx, cy = case.cube_xy_m
     bx, by = spec.box_center_xy_m
@@ -286,7 +287,7 @@ def _compile_case_trajectory(
     heights = compute_pick_place_heights_m(
         urdf_path, spec, z_desk, cube_top_z_m=z_desk + spec.cube_size_m, gripper=gripper
     )
-    pos_scan = SCAN_FLANGE_POS_M
+    pos_scan = get_camera_spec(camera).scan_flange_pos_m
     pos_pre = (cx, cy, heights["z_pregrasp_m"])
     pos_grasp = (cx, cy, heights["z_grasp_m"])
     z_rel = heights["z_release_m"]
@@ -419,14 +420,20 @@ def _overlay_lines(img_rgb: NDArray[np.uint8], lines: list[tuple[str, tuple[int,
     return out
 
 
-def run_closed_loop(out_dir: Path, *, show_viewer: bool = False, gripper: str = DEFAULT_GRIPPER) -> dict[str, Any]:
+def run_closed_loop(
+    out_dir: Path,
+    *,
+    show_viewer: bool = False,
+    gripper: str = DEFAULT_GRIPPER,
+    camera: str = DEFAULT_CAMERA,
+) -> dict[str, Any]:
     import genesis as gs
 
     grip_spec = get_gripper_spec(gripper)
     out_dir.mkdir(parents=True, exist_ok=True)
     config = load_robot_config("xarm6", gripper=grip_spec.name, task="packaging")
     spec = BoxTaskSpec.from_packaging_yaml()
-    urdf_path = compose_calibrated_urdf(DEFAULT_EXPECTED_SN, gripper=grip_spec.name)
+    urdf_path = compose_calibrated_urdf(DEFAULT_EXPECTED_SN, gripper=grip_spec.name, camera=camera)
     dt_s = 1.0 / float(config.simulation.rate_hz)
     substeps = int(config.simulation.substeps)
     if grip_spec.name == "gripper_g2":
@@ -614,7 +621,9 @@ def run_closed_loop(out_dir: Path, *, show_viewer: bool = False, gripper: str = 
 
     def _execute_case(case: PhysicsCase) -> dict[str, Any]:
         nonlocal overview_img
-        compiled = _compile_case_trajectory(case, spec, urdf_path, grasp_be, dt_s, gripper=grip_spec.name)
+        compiled = _compile_case_trajectory(
+            case, spec, urdf_path, grasp_be, dt_s, gripper=grip_spec.name, camera=camera
+        )
         _reset_world(compiled["q_scan"], case.cube_xy_m, case.cube_yaw_deg)
 
         record_video = case.key == "trial3_plan_b_tiered"
@@ -857,9 +866,10 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out-dir", type=Path, default=OUTPUT_DIR)
     parser.add_argument("--gripper", choices=SUPPORTED_GRIPPERS, default=DEFAULT_GRIPPER)
+    parser.add_argument("--camera", choices=SUPPORTED_CAMERAS, default=DEFAULT_CAMERA)
     parser.add_argument("--viewer", action="store_true")
     args = parser.parse_args()
-    run_closed_loop(args.out_dir, show_viewer=bool(args.viewer), gripper=str(args.gripper))
+    run_closed_loop(args.out_dir, show_viewer=bool(args.viewer), gripper=str(args.gripper), camera=str(args.camera))
 
 
 if __name__ == "__main__":

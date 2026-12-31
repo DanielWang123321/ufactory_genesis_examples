@@ -33,6 +33,7 @@ from examples.rl.sim2real_pick_place.box_geometry import (
     compose_calibrated_urdf,
     sample_gripper_clearance_gaps_m,
 )
+from examples.rl.sim2real_pick_place.camera_spec import DEFAULT_CAMERA, SUPPORTED_CAMERAS
 from examples.rl.sim2real_pick_place.gripper_spec import DEFAULT_GRIPPER, SUPPORTED_GRIPPERS, get_gripper_spec
 from examples.rl.sim2real_pick_place.rl.checkpoint import validate_and_load_sim2real_checkpoint
 from examples.rl.sim2real_pick_place.rl.env import DEFAULT_TRAIN_CONFIG_PATH, Sim2RealBoxPickPlaceEnv
@@ -43,6 +44,7 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--train-config", type=Path, default=None)
     parser.add_argument("--gripper", choices=SUPPORTED_GRIPPERS, default=None)
+    parser.add_argument("--camera", choices=SUPPORTED_CAMERAS, default=None)
     parser.add_argument("--gripper-speed-percent", type=float, default=None)
     parser.add_argument("--gripper-force-percent", type=float, default=None)
     parser.add_argument("--episodes", type=int, default=32)
@@ -138,10 +140,11 @@ def _audit_mujoco_trajectories(
     z_desk_m: float,
     z_flange_floor_m: float,
     gripper: str = DEFAULT_GRIPPER,
+    camera: str = DEFAULT_CAMERA,
 ) -> dict[str, Any]:
     grip_spec = get_gripper_spec(gripper)
     spec = BoxTaskSpec.from_packaging_yaml()
-    urdf_path = compose_calibrated_urdf(DEFAULT_EXPECTED_SN, gripper=grip_spec.name)
+    urdf_path = compose_calibrated_urdf(DEFAULT_EXPECTED_SN, gripper=grip_spec.name, camera=camera)
     backend = build_collision_backend(
         urdf_path,
         z_desk_m=z_desk_m,
@@ -327,6 +330,7 @@ def main() -> None:
         env_cfg=env_cfg,
         reward_cfg=reward_cfg,
         gripper=resolved_gripper,
+        camera=args.camera,
         gripper_speed_percent=args.gripper_speed_percent,
         gripper_force_percent=args.gripper_force_percent,
         dr_enabled=bool(args.dr),
@@ -370,6 +374,7 @@ def main() -> None:
         z_desk_m=float(env.z_desk_nominal),
         z_flange_floor_m=float(env.z_flange_floor_m),
         gripper=env.gripper_name,
+        camera=env.camera_name,
     )
 
     def _mean(key: str) -> float:
@@ -378,6 +383,7 @@ def main() -> None:
     summary: dict[str, Any] = {
         "checkpoint": str(ckpt_path),
         "gripper": env.gripper_name,
+        "camera": env.camera_name,
         "episodes": len(term_records),
         "dr_enabled": bool(args.dr),
         "elapsed_s": round(time.monotonic() - t0, 2),

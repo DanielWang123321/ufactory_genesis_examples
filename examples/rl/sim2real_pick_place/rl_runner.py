@@ -27,7 +27,7 @@ from numpy.typing import NDArray
 from rsl_rl.models import MLPModel
 from tensordict import TensorDict
 from ufactory.grippers.g2 import is_g2_object_caught
-from ufactory.hardware.cameras import RealSenseCamera
+from ufactory.hardware.cameras import OrbbecCamera, RealSenseCamera
 from ufactory.hardware.xarm import (
     MODE_POSITION,
     MODE_SERVO,
@@ -60,17 +60,25 @@ from examples.rl.sim2real_pick_place.box_geometry import (
     check_gripper_gap_sweep_clearance,
     check_segment_clearance,
     choose_symmetric_yaw_deg,
+    combined_tool_payload,
     compose_calibrated_urdf,
     flange_target_matrix,
     gripper_pad_heights_below_link6_m,
-    resolve_d435_color_extrinsic,
+    resolve_wrist_camera_extrinsic,
     solve_ik_dls,
     urdf_drive_joint_z_from_link6,
     validate_ik_solution,
+    verify_live_camera_calibration,
     verify_live_d435_calibration,
 )
 from examples.rl.sim2real_pick_place.box_geometry import (
     G2_MAX_REACH_GAP_M as G2_MAX_REACH_GAP_M,
+)
+from examples.rl.sim2real_pick_place.camera_spec import (
+    DEFAULT_CAMERA,
+    SUPPORTED_CAMERAS,
+    get_camera_spec,
+    parse_camera_res,
 )
 from examples.rl.sim2real_pick_place.deterministic_pick_place import (
     EMPTY_SPAWN_REASONS,
@@ -1016,6 +1024,7 @@ def _run_dry_run_check(
     det: CubeDetection,
     device: str,
     speed_scale: float = 1.0,
+    scan_flange_pos_m: tuple[float, float, float] = SCAN_FLANGE_POS_M,
 ) -> dict[str, Any]:
     _ = g2_status  # Live/air-test opens G2 to 84 mm (stopped) at scan before starting policy.
     if (
@@ -1034,7 +1043,7 @@ def _run_dry_run_check(
 
     grip_spec = guard.gripper_spec
     gap_cur_m = grip_spec.clamp_gap_m(float(g2_gap_mm) / 1000.0)
-    q_scan, pe_s, re_s = solve_ik_dls(backend, flange_target_matrix(SCAN_FLANGE_POS_M, 0.0), q_arm)
+    q_scan, pe_s, re_s = solve_ik_dls(backend, flange_target_matrix(scan_flange_pos_m, 0.0), q_arm)
     q_scan = validate_ik_solution(q_scan, pe_s, re_s, label="dry-run SCAN", max_pos_err_m=0.001, max_rot_err_deg=0.3)
     check_start_scan = check_segment_clearance(
         backend,
@@ -1148,6 +1157,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", type=Path, default=DEFAULT_CHECKPOINT)
     parser.add_argument("--gripper", choices=SUPPORTED_GRIPPERS, default=DEFAULT_GRIPPER)
+    parser.add_argument("--camera", choices=SUPPORTED_CAMERAS, default=DEFAULT_CAMERA)
+    parser.add_argument("--camera-res", default=None, help="Camera resolution WxH (default: 848x480)")
+    parser.add_argument(
+        "--desk-z-mm",
+        type=float,
+        default=None,
+        help="Override nominal tabletop Z in base frame (mm); defaults to camera preset or checkpoint config",
+    )
     parser.add_argument("--mode", choices=("dry-run", "air-test", "live"), default="dry-run")
     parser.add_argument("--confirm-motion", action="store_true", help="Required for air-test and live")
     parser.add_argument("--apply-controller-params", action="store_true")
@@ -1200,8 +1217,12 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit("--min-clearance-mm must be finite and >= 0")
     if not math.isfinite(float(args.inter_trial_wait_s)) or float(args.inter_trial_wait_s) < 0.0:
         raise SystemExit("--inter-trial-wait-s must be finite and >= 0")
+    if args.desk_z_mm is not None and not math.isfinite(float(args.desk_z_mm)):
+        raise SystemExit("--desk-z-mm must be finite")
 
     grip_spec = get_gripper_spec(args.gripper)
+    cam_spec = get_camera_spec(args.camera)
+    cam_res = parse_camera_res(args.camera_res, camera=cam_spec.name)
     gripper_io = create_gripper_io(
         grip_spec.name,
         robotiq_gpo_open=args.robotiq_gpo_open,
@@ -1222,11 +1243,21 @@ def main(argv: list[str] | None = None) -> None:
     actor, cfg = load_actor_only(args.checkpoint, device=args.device)
     env_cfg = cfg["environment"]
     ctrl_dt = float(env_cfg.get("ctrl_dt", 0.04))
-    z_desk_nominal = float(env_cfg.get("z_desk_m", DEFAULT_DESK_Z_M))
+    if args.desk_z_mm is not None:
+        z_desk_nominal = float(args.desk_z_mm) / 1000.0
+    elif cam_spec.desk_z_nominal_m is not None:
+        z_desk_nominal = float(cam_spec.desk_z_nominal_m)
+    else:
+        z_desk_nominal = float(env_cfg.get("z_desk_m", DEFAULT_DESK_Z_M))
     box_spec = BoxTaskSpec.from_packaging_yaml()
-    urdf_path = compose_calibrated_urdf(args.expected_sn, kinematics_yaml=args.kinematics_yaml, gripper=grip_spec.name)
+    urdf_path = compose_calibrated_urdf(
+        args.expected_sn, kinematics_yaml=args.kinematics_yaml, gripper=grip_spec.name, camera=cam_spec.name
+    )
     model_info = {
         "gripper": grip_spec.name,
+        "camera": cam_spec.name,
+        "camera_res": list(cam_res),
+        "z_desk_nominal_mm": round(z_desk_nominal * 1000.0, 3),
         "urdf_path": str(urdf_path),
         "kinematics_calibrated": args.kinematics_yaml is not None,
         "kinematics_yaml": None if args.kinematics_yaml is None else str(Path(args.kinematics_yaml).resolve()),
@@ -1250,9 +1281,10 @@ def main(argv: list[str] | None = None) -> None:
     spawn_x_range = (max(SPAWN_X_RANGE_M[0], cfg_spawn_x[0]), min(SPAWN_X_RANGE_M[1], cfg_spawn_x[1]))
     spawn_y_range = (max(SPAWN_Y_RANGE_M[0], cfg_spawn_y[0]), min(SPAWN_Y_RANGE_M[1], cfg_spawn_y[1]))
 
-    t_link6_cam, loaded_calib = resolve_d435_color_extrinsic(
+    t_link6_cam, loaded_calib = resolve_wrist_camera_extrinsic(
         urdf_path,
         args.calib,
+        camera=cam_spec.name,
         expected_camera_sn=args.camera_sn,
         expected_robot_sn=args.expected_sn,
         require_robot_sn=(args.mode in ("air-test", "live")),
@@ -1286,6 +1318,9 @@ def main(argv: list[str] | None = None) -> None:
             desk_z_prior_m=z_desk_nominal,
             spawn_x_range_m=spawn_x_range,
             spawn_y_range_m=spawn_y_range,
+            red_sat_min=cam_spec.red_sat_min,
+            ransac_thresh_m=cam_spec.ransac_thresh_m,
+            min_depth_m=cam_spec.min_depth_m,
         )
     )
 
@@ -1310,20 +1345,31 @@ def main(argv: list[str] | None = None) -> None:
         status_after_params: dict[str, Any] | None = None
         if args.apply_controller_params:
             motion_session_active = True
+            tool_load_kg, tool_com_mm = combined_tool_payload(grip_spec.name, cam_spec.name)
             print(
-                f"[PARAMS] Updating tcp_load -> {grip_spec.combined_tool_load_kg} kg "
-                f"{list(grip_spec.combined_tool_com_mm)}, collision_sensitivity -> {args.collision_sensitivity}"
+                f"[PARAMS] Updating tcp_load -> {tool_load_kg} kg "
+                f"{list(tool_com_mm)}, collision_sensitivity -> {args.collision_sensitivity}"
             )
             status_after_params = _apply_controller_params(
                 arm,
-                mass_kg=grip_spec.combined_tool_load_kg,
-                com_mm=grip_spec.combined_tool_com_mm,
+                mass_kg=tool_load_kg,
+                com_mm=tool_com_mm,
                 col_sens=args.collision_sensitivity,
             )
             print(f"[PARAMS OK] {json.dumps(status_after_params)}")
 
-        with RealSenseCamera(serial=args.camera_sn, color_res=(848, 480), depth_res=(848, 480), fps=30) as cam:
-            verify_live_d435_calibration(cam, loaded_calib, expected_camera_sn=args.camera_sn)
+        cam_ctx: Any = (
+            OrbbecCamera(serial=args.camera_sn, color_res=cam_res, depth_res=cam_res, fps=30, ae_reference=1)
+            if cam_spec.name == "gemini_305"
+            else RealSenseCamera(serial=args.camera_sn, color_res=cam_res, depth_res=cam_res, fps=30)
+        )
+        with cam_ctx as cam:
+            if cam_spec.name == "d435":
+                verify_live_d435_calibration(cam, loaded_calib, expected_camera_sn=args.camera_sn)
+            else:
+                verify_live_camera_calibration(
+                    cam, loaded_calib, camera=cam_spec.name, expected_camera_sn=args.camera_sn
+                )
             if args.mode == "dry-run":
                 js_code, js = arm.get_joint_states(is_radian=True, num=3)
                 if int(js_code) != 0:
@@ -1333,7 +1379,9 @@ def main(argv: list[str] | None = None) -> None:
                 t_base_l6 = np.eye(4, dtype=np.float64)
                 t_base_l6[:3, :3] = ee_rot
                 t_base_l6[:3, 3] = ee_pos
-                det, rgb, depth_m, _ = perceptor.capture_and_detect(cam, t_base_l6 @ t_link6_cam, warmup=6, samples=3)
+                det, rgb, depth_m, _ = perceptor.capture_and_detect(
+                    cam, t_base_l6 @ t_link6_cam, warmup=cam_spec.scan_warmup_frames, samples=3
+                )
                 _save_frame(run_dir / "dry_run_frame.npz", rgb, depth_m, det)
                 if det.valid:
                     z_desk_eff = reconcile_perceived_desk_z_m(
@@ -1366,6 +1414,7 @@ def main(argv: list[str] | None = None) -> None:
                     det=det,
                     device=args.device,
                     speed_scale=float(args.speed_scale),
+                    scan_flange_pos_m=cam_spec.scan_flange_pos_m,
                 )
                 summary = {
                     "mode": "dry-run",
@@ -1387,7 +1436,7 @@ def main(argv: list[str] | None = None) -> None:
             # Motion modes (air-test / live): strictly requires --confirm-motion (checked above).
             motion_session_active = True
             prepare_arm_for_motion(arm, mode=MODE_POSITION)
-            q_scan, pe_s, re_s = solve_ik_dls(backend, flange_target_matrix(SCAN_FLANGE_POS_M, 0.0), q_cur)
+            q_scan, pe_s, re_s = solve_ik_dls(backend, flange_target_matrix(cam_spec.scan_flange_pos_m, 0.0), q_cur)
             q_scan = validate_ik_solution(q_scan, pe_s, re_s, label="SCAN", max_pos_err_m=0.001, max_rot_err_deg=0.3)
             _movej_checked(arm, backend, q_scan, label="start->scan", g2_gap_m=None, gripper_io=gripper_io)
             if grip_spec.name != "gripper_g2":
@@ -1465,9 +1514,11 @@ def main(argv: list[str] | None = None) -> None:
                         total_trials=int(args.trials),
                         spawn_x_range_m=spawn_x_range,
                         spawn_y_range_m=spawn_y_range,
+                        initial_warmup=cam_spec.scan_warmup_frames if trial_idx == 1 else 3,
                     )
                 else:
-                    det, rgb, depth_m, _ = perceptor.capture_and_detect(cam, t_base_cam, warmup=4, samples=3)
+                    init_warmup = cam_spec.scan_warmup_frames if trial_idx == 1 else 4
+                    det, rgb, depth_m, _ = perceptor.capture_and_detect(cam, t_base_cam, warmup=init_warmup, samples=3)
                 _save_frame(run_dir / f"trial_{trial_idx:02d}_pre.npz", rgb, depth_m, det)
                 if (
                     not det.valid

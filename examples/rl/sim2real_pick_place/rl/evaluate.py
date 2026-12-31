@@ -27,6 +27,7 @@ if str(REPO_ROOT) not in sys.path:
 from ufactory.training import assert_actor_only_obs_group
 from ufactory.training.rsl_rl import RslRlVecEnvWrapper, rsl_rl_inference_policy
 
+from examples.rl.sim2real_pick_place.camera_spec import SUPPORTED_CAMERAS
 from examples.rl.sim2real_pick_place.gripper_spec import DEFAULT_GRIPPER, SUPPORTED_GRIPPERS
 from examples.rl.sim2real_pick_place.rl.checkpoint import validate_and_load_sim2real_checkpoint
 from examples.rl.sim2real_pick_place.rl.env import DEFAULT_TRAIN_CONFIG_PATH, Sim2RealBoxPickPlaceEnv
@@ -37,6 +38,7 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--train-config", type=Path, default=None)
     parser.add_argument("--gripper", choices=SUPPORTED_GRIPPERS, default=None)
+    parser.add_argument("--camera", choices=SUPPORTED_CAMERAS, default=None)
     parser.add_argument("--gripper-speed-percent", type=float, default=None)
     parser.add_argument("--gripper-force-percent", type=float, default=None)
     parser.add_argument("--episodes", type=int, default=16)
@@ -153,6 +155,7 @@ def main() -> None:
         env_cfg=env_cfg,
         reward_cfg=reward_cfg,
         gripper=resolved_gripper,
+        camera=args.camera,
         gripper_speed_percent=args.gripper_speed_percent,
         gripper_force_percent=args.gripper_force_percent,
         dr_enabled=bool(args.dr),
@@ -181,6 +184,7 @@ def main() -> None:
     summary = _summarize_records(records, elapsed_s)
     summary["checkpoint"] = str(ckpt_path)
     summary["gripper"] = env.gripper_name
+    summary["camera"] = env.camera_name
     summary["dr_enabled"] = bool(args.dr)
     summary["actor_only_obs_dim"] = int(env.num_obs)
 

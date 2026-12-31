@@ -20,7 +20,7 @@ from typing import Any
 import cv2
 import numpy as np
 from numpy.typing import NDArray
-from ufactory.hardware.cameras import RealSenseCamera
+from ufactory.hardware.cameras import OrbbecCamera, RealSenseCamera
 from ufactory.hardware.xarm import (
     MODE_POSITION,
     REPORT_STATE_STOPPING,
@@ -62,16 +62,24 @@ from examples.rl.sim2real_pick_place.box_geometry import (
     check_gripper_gap_sweep_clearance,
     check_segment_clearance,
     clamp_blend_radius_m,
+    combined_tool_payload,
     compose_calibrated_urdf,
     compute_pick_place_heights_m,
     flange_pose_matrix,
     flange_target_matrix,
     flange_to_controller_tcp_mm_rad,
-    resolve_d435_color_extrinsic,
+    resolve_wrist_camera_extrinsic,
     solve_ik_dls,
     solve_symmetric_aligned_ik,
     validate_ik_solution,
+    verify_live_camera_calibration,
     verify_live_d435_calibration,
+)
+from examples.rl.sim2real_pick_place.camera_spec import (
+    DEFAULT_CAMERA,
+    SUPPORTED_CAMERAS,
+    get_camera_spec,
+    parse_camera_res,
 )
 from examples.rl.sim2real_pick_place.gripper_spec import (
     DEFAULT_GRIPPER,
@@ -143,6 +151,7 @@ def plan_pick_place_trial(
     blend_radius_m: float | None = None,
     min_clearance_m: float = MIN_COLLISION_CLEARANCE_M,
     gripper: str = DEFAULT_GRIPPER,
+    scan_flange_pos_m: tuple[float, float, float] | None = None,
 ) -> TrialPlan:
     """Plan and MuJoCo-check MoveJ entry, MoveL segments, and lift corner blend."""
     if not cube_det.valid:
@@ -172,7 +181,7 @@ def plan_pick_place_trial(
         gripper=grip_spec.name,
     )
 
-    pos_scan = SCAN_FLANGE_POS_M
+    pos_scan = SCAN_FLANGE_POS_M if scan_flange_pos_m is None else scan_flange_pos_m
     pos_pregrasp = (cx, cy, heights["z_pregrasp_m"])
     pos_grasp = (cx, cy, heights["z_grasp_m"])
     pos_lift = (cx, cy, heights["z_transit_m"])
@@ -549,9 +558,10 @@ def _wait_for_live_cube(
     poll_interval_s: float = 0.4,
     prompt_interval_s: float = 2.0,
     settle_after_wait_s: float = 1.5,
+    initial_warmup: int = 3,
 ) -> tuple[CubeDetection, NDArray[np.uint8], NDArray[np.float32]]:
     """Wait at SCAN with a throttled prompt until a valid red cube is placed in the safe spawn zone."""
-    det, rgb, depth_m, _ = perceptor.capture_and_detect(cam, t_base_cam, warmup=3, samples=3)
+    det, rgb, depth_m, _ = perceptor.capture_and_detect(cam, t_base_cam, warmup=max(1, int(initial_warmup)), samples=3)
     wait_reason = _live_cube_wait_reason(det, spawn_x_range_m=spawn_x_range_m, spawn_y_range_m=spawn_y_range_m)
     if wait_reason is None:
         return det, rgb, depth_m
@@ -654,6 +664,8 @@ def run(args: argparse.Namespace) -> None:
     validate_cli_args(args)
 
     grip_spec = get_gripper_spec(args.gripper)
+    cam_spec = get_camera_spec(getattr(args, "camera", DEFAULT_CAMERA))
+    cam_res = parse_camera_res(getattr(args, "camera_res", None), camera=cam_spec.name)
     gripper_io = create_gripper_io(
         grip_spec.name,
         robotiq_gpo_open=args.robotiq_gpo_open,
@@ -703,25 +715,38 @@ def run(args: argparse.Namespace) -> None:
     run_dir.mkdir(parents=True, exist_ok=True)
 
     box_spec = BoxTaskSpec.from_packaging_yaml()
-    urdf_path = compose_calibrated_urdf(args.expected_sn, kinematics_yaml=args.kinematics_yaml, gripper=grip_spec.name)
+    urdf_path = compose_calibrated_urdf(
+        args.expected_sn, kinematics_yaml=args.kinematics_yaml, gripper=grip_spec.name, camera=cam_spec.name
+    )
     model_info = {
         "gripper": grip_spec.name,
+        "camera": cam_spec.name,
+        "camera_res": list(cam_res),
         "urdf_path": str(urdf_path),
         "kinematics_calibrated": args.kinematics_yaml is not None,
         "kinematics_yaml": None if args.kinematics_yaml is None else str(Path(args.kinematics_yaml).resolve()),
     }
-    t_link6_cam, loaded_calib = resolve_d435_color_extrinsic(
+    t_link6_cam, loaded_calib = resolve_wrist_camera_extrinsic(
         urdf_path,
         args.calib,
+        camera=cam_spec.name,
         expected_camera_sn=args.serial,
         expected_robot_sn=args.expected_sn,
         require_robot_sn=(args.mode in ("air-test", "live")),
     )
 
+    desk_z_nominal = cam_spec.desk_z_nominal_m if cam_spec.desk_z_nominal_m is not None else DEFAULT_DESK_Z_M
     backend = build_collision_backend(
-        urdf_path, z_desk_m=DEFAULT_DESK_Z_M, box_spec=box_spec, include_box=True, gripper=grip_spec.name
+        urdf_path, z_desk_m=desk_z_nominal, box_spec=box_spec, include_box=True, gripper=grip_spec.name
     )
-    perceptor = TabletopCubePerceptor(CubePerceptionConfig(desk_z_prior_m=DEFAULT_DESK_Z_M))
+    perceptor = TabletopCubePerceptor(
+        CubePerceptionConfig(
+            desk_z_prior_m=desk_z_nominal,
+            red_sat_min=cam_spec.red_sat_min,
+            ransac_thresh_m=cam_spec.ransac_thresh_m,
+            min_depth_m=cam_spec.min_depth_m,
+        )
+    )
 
     from xarm.wrapper import XArmAPI
 
@@ -745,8 +770,9 @@ def run(args: argparse.Namespace) -> None:
         status_after_params: dict[str, Any] | None = None
         if args.apply_controller_params:
             motion_session_active = True
-            tool_load_kg = COMBINED_TOOL_LOAD_KG if grip_spec.name == "gripper_g2" else grip_spec.combined_tool_load_kg
-            tool_com_mm = COMBINED_TOOL_COM_MM if grip_spec.name == "gripper_g2" else grip_spec.combined_tool_com_mm
+            tool_load_kg, tool_com_mm = combined_tool_payload(grip_spec.name, cam_spec.name)
+            if grip_spec.name == "gripper_g2" and cam_spec.name == "d435":
+                tool_load_kg, tool_com_mm = COMBINED_TOOL_LOAD_KG, COMBINED_TOOL_COM_MM
             print(
                 f"[PARAMS] Updating tcp_load -> {tool_load_kg} kg {list(tool_com_mm)}, "
                 f"collision_sensitivity -> {args.collision_sensitivity}"
@@ -794,8 +820,16 @@ def run(args: argparse.Namespace) -> None:
             out_json.write_text(json.dumps(summary_obj, indent=2), encoding="utf-8")
             return summary_obj
 
-        with RealSenseCamera(serial=args.serial, color_res=(848, 480), depth_res=(848, 480), fps=30) as cam:
-            verify_live_d435_calibration(cam, loaded_calib, expected_camera_sn=args.serial)
+        cam_ctx: Any = (
+            OrbbecCamera(serial=args.serial, color_res=cam_res, depth_res=cam_res, fps=30, ae_reference=1)
+            if cam_spec.name == "gemini_305"
+            else RealSenseCamera(serial=args.serial, color_res=cam_res, depth_res=cam_res, fps=30)
+        )
+        with cam_ctx as cam:
+            if cam_spec.name == "d435":
+                verify_live_d435_calibration(cam, loaded_calib, expected_camera_sn=args.serial)
+            else:
+                verify_live_camera_calibration(cam, loaded_calib, camera=cam_spec.name, expected_camera_sn=args.serial)
             # One-time auto-exposure/depth stream warmup after opening the camera.
             for _ in range(8):
                 cam.read_frame(align_to_color=True)
@@ -804,7 +838,7 @@ def run(args: argparse.Namespace) -> None:
                 prepare_arm_for_motion(arm, mode=MODE_POSITION, dof=6)
                 q_scan_init, pe, re = solve_ik_dls(
                     backend,
-                    flange_target_matrix(SCAN_FLANGE_POS_M, 0.0),
+                    flange_target_matrix(cam_spec.scan_flange_pos_m, 0.0),
                     q_start,
                     max_abs_j6_deg=MAX_ABS_J6_DEG,
                 )
@@ -873,9 +907,11 @@ def run(args: argparse.Namespace) -> None:
                         t_base_cam,
                         trial_num=trial_idx + 1,
                         total_trials=n_trials,
+                        initial_warmup=cam_spec.scan_warmup_frames if trial_idx == 0 else 3,
                     )
                 else:
-                    det, rgb, depth_m, _ = perceptor.capture_and_detect(cam, t_base_cam, warmup=3, samples=3)
+                    init_warmup = cam_spec.scan_warmup_frames if trial_idx == 0 else 3
+                    det, rgb, depth_m, _ = perceptor.capture_and_detect(cam, t_base_cam, warmup=init_warmup, samples=3)
                 _save_frame(run_dir / f"trial_{trial_idx:02d}_scan.npz", rgb, depth_m, det)
                 print(f"[DETECT {trial_idx:02d}] {json.dumps(det.to_summary_dict())}", flush=True)
                 synthetic_air_test = False
@@ -884,7 +920,7 @@ def run(args: argparse.Namespace) -> None:
                         z_desk_fallback = (
                             float(det.z_desk_m)
                             if det.z_desk_m is not None and math.isfinite(det.z_desk_m)
-                            else DEFAULT_DESK_Z_M
+                            else desk_z_nominal
                         )
                         det = CubeDetection(
                             valid=True,
@@ -928,6 +964,7 @@ def run(args: argparse.Namespace) -> None:
                         pregrasp_above_cube_m=args.pregrasp_above_cube_m,
                         blend_radius_m=(args.blend_radius_mm / 1000.0 if args.blend_radius_mm is not None else None),
                         gripper=grip_spec.name,
+                        scan_flange_pos_m=cam_spec.scan_flange_pos_m,
                     )
                 except RuntimeError as exc:
                     if n_trials > 1 and args.mode == "live":
@@ -1136,6 +1173,8 @@ def run(args: argparse.Namespace) -> None:
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gripper", choices=SUPPORTED_GRIPPERS, default=DEFAULT_GRIPPER)
+    parser.add_argument("--camera", choices=SUPPORTED_CAMERAS, default=DEFAULT_CAMERA)
+    parser.add_argument("--camera-res", default=None, help="Camera resolution WxH (default: 848x480)")
     parser.add_argument("--mode", choices=("dry-run", "air-test", "live"), default="dry-run")
     parser.add_argument("--confirm-motion", action="store_true")
     parser.add_argument("--apply-controller-params", action="store_true")
